@@ -1,0 +1,13 @@
+node_modules/
+dist/
+release/
+*.tgz
+*.db
+*.db-shm
+*.db-wal
+.comms/
+.env
+.env.*
+.DS_Store
+playwright-report/
+test-results/

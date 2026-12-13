@@ -1,0 +1,58 @@
+{
+  "name": "comms",
+  "version": "0.1.0",
+  "description": "A self-hosted hub that lets coding-agent sessions see and message each other.",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vuthayak/comms.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "comms": "dist/cli/main.js"
+  },
+  "files": [
+    "dist/**/*.js",
+    "!dist/hub/dashboard-build.js",
+    "dist/ui/index.html",
+    "dist/ui/dashboard.css",
+    "dist/ui/mark.svg",
+    "dist/ui/dm-sans.woff2",
+    "dist/ui/licenses.txt",
+    "docs/codex.md",
+    "docs/protocol.md",
+    "docs/dashboard.png"
+  ],
+  "bundleDependencies": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node dist/hub/dashboard-build.js && chmod +x dist/cli/main.js",
+    "prepack": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && npm run build",
+    "package": "node scripts/package.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json",
+    "test": "vitest run",
+    "dev:hub": "tsx src/hub/main.ts",
+    "comms": "tsx src/cli/main.ts",
+    "test:ui": "playwright test --config tests-ui/playwright.config.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "hono": "^5.0.2",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "lucide": "^1.91.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

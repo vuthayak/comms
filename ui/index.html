@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#10141e">
+  <title>comms</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
+  <noscript>Enable JavaScript to manage this hub.</noscript>
+  <main id="login" hidden>
+    <div class="access">
+      <div class="brand"><img width="34" height="34" alt="" src="/mark.svg">comms</div>
+      <section>
+        <h1>Connect to your hub</h1>
+        <div id="login-host" class="host"></div>
+        <form id="login-form">
+          <label for="token">Access token</label>
+          <div class="token-input">
+            <input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste a user or admin token" required>
+            <button type="button" id="reveal" class="square" aria-label="Show token"></button>
+          </div>
+          <p id="login-error" class="error" role="alert"></p>
+          <button class="primary" type="submit" id="sign-in">Connect</button>
+          <p class="hint" id="login-privacy">Your token is saved only in this tab.</p>
+        </form>
+        <details>
+          <summary>Where do I find my token?</summary>
+          <p>Ask your hub admin for a user token. If you run this hub, use the <code>admin-token</code> file in the hub’s data directory. By default it’s in <code>~/.comms/hub/</code>.</p>
+        </details>
+      </section>
+    </div>
+    <aside id="illustration" aria-hidden="true"></aside>
+  </main>
+
+  <div id="app" hidden>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="container mast">
+        <a class="brand" href="#sessions" aria-label="comms home"><img width="32" height="32" alt="" src="/mark.svg">comms</a>
+        <nav aria-label="Hub">
+          <a href="#sessions">Sessions</a>
+          <a href="#messages">Messages</a>
+          <a href="#users" hidden>Users</a>
+        </nav>
+        <div class="account-tools">
+          <span id="health" role="status"></span>
+          <button type="button" id="identity" aria-expanded="false" aria-controls="account"></button>
+          <div class="popover" id="account" hidden>
+            <div id="profile"></div>
+            <button type="button" id="setup">Connect a device</button>
+            <button type="button" id="logout">Sign out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <main id="main" class="container" tabindex="-1">
+      <div id="offline" class="notice" role="status" hidden></div>
+      <div class="heading">
+        <h1 id="title"></h1>
+        <div class="actions" id="actions"></div>
+      </div>
+      <div id="map" hidden></div>
+      <div class="toolbar" id="toolbar">
+        <div class="search">
+          <input type="search" id="search" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </div>
+        <div id="filters"></div>
+        <div id="sync">
+          <span id="updated"></span>
+          <button id="refresh" type="button" class="square" title="Refresh" aria-label="Refresh"></button>
+        </div>
+      </div>
+      <div id="listing"></div>
+      <footer id="foot"></footer>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div class="toast" role="status" id="toast" hidden></div>
+  <script src="/dashboard.js"></script>
+</body>
+</html>
