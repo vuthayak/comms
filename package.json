@@ -1,6 +1,6 @@
 {
   "name": "comms",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A self-hosted hub that lets coding-agent sessions see and message each other.",
   "private": true,
   "repository": {
@@ -22,6 +22,9 @@
     "dist/ui/desktop.css",
     "dist/ui/desktop.js",
     "docs/desktop.md",
+    "docs/guide.md",
+    "docs/development.md",
+    "docs/overview.png",
     "docs/service.md",
     "dist/ui/dashboard.css",
     "dist/ui/mark.svg",

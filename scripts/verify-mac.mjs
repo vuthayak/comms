@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 if (process.platform !== 'darwin') throw new Error('Run the Mac app test from a logged-in macOS desktop.');
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const archive = fileURLToPath(new URL('../release/Comms-mac-' + process.arch + '.zip', import.meta.url));
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'comms Mac test-')));
 const dir = join(home, 'Installed Applications');
@@ -34,6 +35,13 @@ try {
   execFileSync('/usr/bin/ditto', ['-x', '-k', archive, dir]);
   execFileSync('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
   assert.equal(readFileSync(join(app, 'Contents/Resources/Comms.icns')).toString('ascii', 0, 4), 'icns');
+  const plistPath = join(app, 'Contents/Info.plist');
+  const field = name => execFileSync('/usr/bin/plutil', ['-extract', name, 'raw', '-o', '-', plistPath], { encoding: 'utf8' }).trim();
+  assert.equal(field('CFBundleShortVersionString'), version);
+  const minOS = bin => execFileSync('/usr/bin/otool', ['-l', bin], { encoding: 'utf8' }).match(/\bminos\s+([\d.]+)/)?.[1];
+  assert.equal(minOS(launcher), minOS(cli));
+  assert.equal(field('LSMinimumSystemVersion'), minOS(cli));
+  assert.equal(execFileSync(cli, ['--version'], { env, cwd: home, encoding: 'utf8' }).trim(), version);
   const hub = json('create', 'mac-test', '--user', 'tester');
   hosted = true;
   assert.equal(hub.network, false);

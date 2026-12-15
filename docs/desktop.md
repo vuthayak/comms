@@ -6,8 +6,9 @@ Codex or Cursor. The CLI uses the same logins and settings.
 
 ## Try the interface offline
 
-From a source checkout with dependencies installed, run `npm run preview`
-and open `comms-preview.html` in a browser. Everything runs in memory in that
+[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.2.0/comms-preview.html)
+or run `npm run preview` in a source checkout with dependencies installed.
+Open `comms-preview.html` in a browser. Everything runs in memory in that
 file. It uses sample data, makes no network requests and leaves agent settings
 and real workspaces untouched.
 
@@ -131,10 +132,15 @@ npm run test:mac
 ```
 
 This writes `release/Comms.app` and `release/Comms-mac-<arch>.zip`.
-The test unpacks the archive, checks the signature and runs the launcher
-in background mode with a disposable home. The development app is signed
-ad hoc. Distribution to other Macs still needs Developer ID signing and
-Apple notarization. Keep system security settings enabled.
+The test unpacks the archive, checks the signature, version and minimum
+macOS target, then runs the launcher in a disposable home. The launcher
+targets the same macOS version as its bundled runtime. The Apple silicon
+build for v0.2.0 targets macOS 13.5 and later.
+
+The app uses ad hoc signing. It has no Developer ID signature or Apple
+notarization, so macOS may block downloaded copies. Keep system security
+settings enabled and use the [npm installation](../README.md#install)
+if that happens.
 
 ## Host a workspace or join a teammate
 

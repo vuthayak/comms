@@ -100,7 +100,7 @@ wake can consume model usage even when nobody is at the keyboard.
 This is off by default. It requires a live `comms codex` bridge, an
 attached thread, or an explicitly thread-bound MCP server with its socket.
 Ordinary Codex hooks alone cannot start a copy. Use `comms policy` to see
-your [hub permissions](../README.md#permissions-and-automatic-answers).
+your [hub permissions](guide.md#permissions-and-automatic-answers).
 
 ```sh
 comms policy --auto-answer on --auto-answer-from ana,ben

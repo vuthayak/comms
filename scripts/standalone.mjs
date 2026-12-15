@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -87,9 +87,11 @@ try {
   writeFileSync(assets['licenses.txt'], notices(result.metafile));
   const config = join(stage, 'config.json');
   const binary = join(stage, filename);
-  writeFileSync(config, JSON.stringify({ main, mainFormat: 'module', output: binary, assets,
+  // Node embeds the entry point name in the executable. Keep the builder's
+  // home directory and the random staging path out of distributed binaries.
+  writeFileSync(config, JSON.stringify({ main: basename(main), mainFormat: 'module', output: binary, assets,
     execArgvExtension: 'none', useCodeCache: false, disableExperimentalSEAWarning: true }));
-  run(node, ['--build-sea=' + config]);
+  execFileSync(node, ['--build-sea=' + config], { cwd: stage, stdio: 'inherit' });
   chmodSync(binary, 0o755);
   if (mac) {
     run('/usr/bin/codesign', ['--force', '--sign', '-', binary]);
