@@ -4,6 +4,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { commsHome, DEFAULT_PORT } from '../config.ts';
@@ -24,6 +25,12 @@ export interface HubOptions {
   adminToken?: string;
   /** Most messages one session may send per minute. */
   sendsPerMinute?: number;
+  /** Accept and show the paths and commit subjects sessions publish about their work. Default off. */
+  shareWork?: boolean;
+  /** Name this hub's workspace; kept in the database. */
+  workspace?: string;
+  /** The address people use when it differs from where the hub listens, such as behind TLS. */
+  publicUrl?: string;
 }
 
 export interface RunningHub {
@@ -34,6 +41,10 @@ export interface RunningHub {
   adminToken: string;
   /** True when this start created the admin token file. */
   adminTokenCreated: boolean;
+  /** Listening beyond this machine. */
+  network: boolean;
+  /** Where other people can reach it, best first. */
+  urls: () => string[];
   store: Store;
   close: () => Promise<void>;
 }
@@ -71,11 +82,22 @@ export async function startHub(options: HubOptions = {}): Promise<RunningHub> {
   const admin = options.adminToken
     ? { token: options.adminToken, created: false }
     : resolveAdminToken(dataDir, true);
-  const { app } = createApp({
+  if (options.workspace) store.setSetting('workspace', options.workspace);
+  const network = !isLoopbackHost(host);
+  let boundPort = 0;
+  const urls = (): string[] => {
+    if (options.publicUrl) return [options.publicUrl.replace(/\/+$/, '')];
+    if (host === '0.0.0.0' || host === '::') return reachableAddresses().map((a) => `http://${a}:${boundPort}`);
+    return [`http://${host.includes(':') ? `[${host}]` : host}:${boundPort}`];
+  };
+  const { app, stop } = createApp({
     store,
     adminToken: admin.token!,
     version: HUB_VERSION,
     sendsPerMinute: options.sendsPerMinute,
+    shareWork: options.shareWork,
+    network: network || (options.publicUrl !== undefined && !/^https?:\/\/(127\.|localhost|\[::1\])/i.test(options.publicUrl)),
+    publicUrls: urls,
   });
 
   const { server, port } = await new Promise<{ server: ReturnType<typeof serve>; port: number }>((resolve, reject) => {
@@ -85,6 +107,7 @@ export async function startHub(options: HubOptions = {}): Promise<RunningHub> {
     s.once('error', reject);
   });
 
+  boundPort = port;
   return {
     url: `http://${host.includes(':') ? `[${host}]` : host}:${port}`,
     port,
@@ -92,15 +115,30 @@ export async function startHub(options: HubOptions = {}): Promise<RunningHub> {
     dataDir,
     adminToken: admin.token!,
     adminTokenCreated: admin.created,
+    network,
+    urls,
     store,
     close: () =>
       new Promise<void>((resolve) => {
         // Open event streams would otherwise keep the server from closing.
         (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+        stop();
         server.close(() => {
           store.close();
           resolve();
         });
       }),
   };
+}
+
+export function isLoopbackHost(host: string): boolean {
+  return host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/** This machine's IPv4 addresses on its network interfaces, loopback left out. */
+export function reachableAddresses(): string[] {
+  return Object.values(networkInterfaces())
+    .flatMap((list) => list ?? [])
+    .filter((entry) => entry.family === 'IPv4' && !entry.internal)
+    .map((entry) => entry.address);
 }

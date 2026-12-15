@@ -1,4 +1,5 @@
 /** Pack the CLI, then exercise only the installed copy with an empty npm cache. */
+import { verifyCursor, verifyDesktopChat } from './check-agents.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,6 +22,38 @@ const bin = join(prefix, 'bin', name);
 
 function cli(args, input = '') {
   return execFileSync(bin, args, { cwd: work, env, input, encoding: 'utf8', timeout: 15_000 }).trim();
+}
+
+async function verifyDesktop() {
+  const manager = spawn(bin, ['desktop', '--no-open'], {
+    cwd: work, env, stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000,
+  });
+  const exited = once(manager, 'exit');
+  try {
+    let url;
+    for await (const line of createInterface({ input: manager.stdout })) {
+      if (line.startsWith('http://127.0.0.1:')) { url = new URL(line); break; }
+    }
+    assert(url?.hash.startsWith('#key='), 'Missing private desktop link');
+    const key = url.hash.slice(5);
+    for (const path of ['/', '/desktop.js', '/desktop.css', '/dashboard.css', '/mark.svg', '/dm-sans.woff2']) {
+      const response = await fetch(url.origin + path);
+      assert.equal(response.status, 200, path);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      assert(bytes.length && !bytes.includes(key), path);
+    }
+    const response = await fetch(url.origin + '/action', {
+      method: 'POST', headers: { origin: url.origin, 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      body: JSON.stringify({ action: { type: 'status' }, revision: '' }),
+    });
+    assert.equal(response.status, 200);
+    const { state } = await response.json();
+    assert.equal(state.user, 'tester');
+    assert.equal(state.online, true);
+  } finally {
+    manager.kill('SIGTERM');
+    await exited;
+  }
 }
 
 async function verify(archive) {
@@ -46,6 +79,8 @@ async function verify(archive) {
       assert((await res.arrayBuffer()).byteLength > 0, asset);
     }
     cli(['login', '--url', url, '--token-stdin'], token);
+    await verifyDesktop();
+    await verifyDesktopChat({ cli, work, env, version });
     const agent = new Client({ name: 'package-test', version });
     try {
       await agent.connect(new StdioClientTransport({
@@ -58,20 +93,32 @@ async function verify(archive) {
         return result.structuredContent;
       };
       const { session } = await call('whoami');
+      const saved = JSON.parse(cli(['policy', '--session', session.name, '--requests-from', '[]', '--json']));
+      assert.deepEqual(saved.overrides, { receiveRequestsFrom: [] });
+      assert.equal(saved.session.id, session.id);
+      assert.deepEqual(JSON.parse(cli(['policy', '--session', session.id, '--reset', '--json'])).overrides, {});
       const { message } = JSON.parse(cli(['send', session.name, 'check', '--json']));
       const { messages } = await call('read_inbox');
       assert.equal(messages[0]?.id, message.id);
       await call('reply', { messageId: message.id, body: 'ok' });
       const inbox = JSON.parse(cli(['inbox', '--json']));
       assert.equal(inbox.messages[0]?.replyTo, message.id);
+      const { tell } = JSON.parse(cli(['tell', 'Tester', 'check routing', '--json']));
+      assert.equal(tell.to.id, session.id);
+      assert.equal((await call('read_inbox')).messages[0].id, tell.messageId);
+      const waiting = (await call('tell', { person: '@tester', message: 'Needs another session' })).tell;
+      assert.equal(waiting.status, 'queued');
+      cli(['pending', 'dismiss', waiting.id]);
+      assert.equal((await call('tell_status', { tellId: waiting.id })).tell.status, 'dismissed');
     } finally {
       await agent.close();
     }
+    await verifyCursor({ cli, work, env, version });
   } finally {
     hub.kill('SIGTERM');
     await exited;
   }
-  console.log('Verified offline install, CLI, dashboard, hub and MCP round trip.');
+  console.log('Verified offline install, CLI, desktop, Chat connector, Cursor chats, dashboard, hub and MCP round trip.');
 }
 
 try {

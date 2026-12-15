@@ -42,6 +42,11 @@ export class Bus {
     for (const wake of [...(this.waiters.get(sessionId) ?? [])]) wake();
   }
 
+  /** Release all stream and long-poll timers when the hub stops. */
+  disconnectAll(): void {
+    for (const id of new Set([...this.streams.keys(), ...this.waiters.keys()])) this.disconnect(id);
+  }
+
   /** Resolves when a message is published for the session, the time is up, or the request is aborted. */
   next(sessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve) => {

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HubClient, HubRequestError } from '../src/client.ts';
 import { adminTokenPath, startHub } from '../src/hub/server.ts';
 import type { RunningHub } from '../src/hub/server.ts';
@@ -475,6 +475,30 @@ describe('rate limit', () => {
 });
 
 describe('event stream', () => {
+  it('shuts down with a connected agent and a waiting inbox without touching the closed store', async () => {
+    const ana = await user('ana');
+    const a = await session(ana, 'k1', { agent: 'cursor' });
+    const opened = Promise.withResolvers<void>();
+    const stream = ana.events(a.id, { onOpen: opened.resolve });
+    const inbox = vi.spyOn(hub.store, 'inbox');
+    // A forced socket close can end a read with EOF or a transport error.
+    const reads = Promise.allSettled([stream.next(), ana.inbox(a.id, { wait: 30 })]);
+    await opened.promise;
+    // Both the stream replay and the long poll must be in progress before shutdown.
+    await vi.waitFor(() => expect(inbox).toHaveBeenCalledTimes(2));
+    inbox.mockRestore();
+    const errors = vi.spyOn(console, 'error');
+    try {
+      await hub.close();
+      hub = await startHub({ dataDir: dir, port: 0 });
+      await reads;
+      expect(errors).not.toHaveBeenCalled();
+      expect(hub.store.getSession(a.id)?.id).toBe(a.id);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('reports the stream as connected before any message arrives', async () => {
     const ben = await user('ben');
     const b = await session(ben, 'k1', { label: 'web' });

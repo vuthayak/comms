@@ -1,9 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HubClient } from '../../client.ts';
+import { wantsAutoAnswer } from '../../fork.ts';
 import type { InboxMessage, Session } from '../../protocol.ts';
 import { diagnostic, followInbox } from '../../mcp/mailbox.ts';
 import { sessionInfo } from '../../mcp/session.ts';
-import { codexKey, wakesCodex } from './index.ts';
+import { WORK_INTERVAL_MS, WorkReporter } from '../../mcp/work.ts';
+import { answerQuestion, codexKey, wakesCodex } from './index.ts';
 import type { CodexConnection } from './rpc.ts';
 
 export interface BridgeOptions {
@@ -21,16 +23,30 @@ interface Watch {
 }
 
 async function watch(
-  options: BridgeOptions, threadId: string, session: Session, signal: AbortSignal,
+  options: BridgeOptions, threadId: string, cwd: string, session: Session, signal: AbortSignal,
 ): Promise<void> {
   const { client, connection, log } = options;
   const confirmations = new Set<Promise<void>>();
   const end = new AbortController();
   const checking = AbortSignal.any([signal, end.signal]);
+  const context = { client, session, log };
+  const work = new WorkReporter(client, cwd, { signal: checking });
+  const refresh = () => void work.refresh(context);
+  const timer = setInterval(refresh, WORK_INTERVAL_MS);
+  timer.unref();
+  refresh();
   let processed = 0;
   try {
-    await followInbox({ client, session, log }, signal, async (message) => {
-      if (message.seq <= processed || !wakesCodex(message)) return;
+    await followInbox(context, signal, async (message) => {
+      if (!wakesCodex(message)) return;
+      // A batch can span an automatic question. Handle it by its own SSE
+      // event even if later messages have already been submitted to Codex.
+      // followInbox rejects replayed sequence numbers across reconnects.
+      if (wantsAutoAnswer(message)) {
+        void answerQuestion(message, context, connection, threadId, checking);
+        return;
+      }
+      if (message.seq <= processed) return;
       try {
         // Coalesce a burst, and check that a simultaneous read_inbox hasn't
         // picked it up already. Only individual, directed messages can wake.
@@ -39,7 +55,7 @@ async function watch(
         const batch: InboxMessage[] = [];
         let size = 0;
         for (const item of result.messages) {
-          if (!wakesCodex(item)) continue;
+          if (!wakesCodex(item) || wantsAutoAnswer(item)) continue;
           if (batch.length && size + item.body.length > 16_000) break;
           size += item.body.length + 300;
           batch.push(item);
@@ -62,6 +78,7 @@ async function watch(
       }
     });
   } finally {
+    clearInterval(timer);
     end.abort();
     await Promise.all(confirmations);
     await client.closeSession(session.id).catch((error: unknown) => diagnostic(log, 'session close', error));
@@ -111,7 +128,7 @@ export async function runBridge(options: BridgeOptions): Promise<void> {
             ...await sessionInfo(thread.cwd), key: codexKey(id), agent: 'codex',
           });
           const abort = new AbortController();
-          const done = watch(options, id, session, AbortSignal.any([signal, abort.signal]))
+          const done = watch(options, id, thread.cwd, session, AbortSignal.any([signal, abort.signal]))
             .catch((error: unknown) => diagnostic(log, 'Codex inbox stopped', error))
             .finally(() => { active.delete(id); });
           active.set(id, { abort, done });

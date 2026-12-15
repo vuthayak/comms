@@ -1,20 +1,19 @@
 /**
- * Files the Claude Code adapter keeps under ~/.comms/run, one set per running
- * `claude` process. The MCP server writes what is unread; the hooks, which
- * are separate short-lived processes, read it without calling the hub.
+ * Files under ~/.comms/run, keyed by Claude's process so the MCP server and
+ * short-lived hooks can find each other. Only the conversation ID determines
+ * the durable mailbox. A PID or working directory can be reused.
  */
-import { createHash } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commsHome } from '../../config.ts';
-import { isAlive } from './process.ts';
 
 type Env = Record<string, string | undefined>;
 
 export interface UnreadEntry {
   id: string;
   seq: number;
-  /** True for a question, request or reply sent to this session or its user: someone is waiting. */
+  /** A question, request or reply addressed to this one session. */
   waiting: boolean;
 }
 
@@ -25,16 +24,21 @@ export interface RunState {
   key: string;
   sessionId: string | null;
   sessionName: string | null;
-  /** True when messages are pushed into the session as channel events. */
   channel: boolean;
   unread: UnreadEntry[];
   updatedAt: string;
 }
 
-/** Written by the hooks: how far they have already told the agent about unread messages. */
+/** Written by hooks. The hook's ID can change while the MCP environment stays fixed. */
 export interface HookState {
+  key?: string;
+  /**
+   * Claude Code's own ID for the conversation, which `--resume` takes. Kept
+   * only in this owner-only file, for automatic answers; the hub sees a hash.
+   */
+  nativeId?: string;
+  processStart?: string;
   hintedSeq: number;
-  stopSeq: number;
 }
 
 export function runDir(env: Env = process.env): string {
@@ -43,7 +47,12 @@ export function runDir(env: Env = process.env): string {
 
 const statePath = (pid: number, env: Env) => join(runDir(env), `claude-${pid}.json`);
 const hookStatePath = (pid: number, env: Env) => join(runDir(env), `claude-${pid}.hooks.json`);
-const slotPath = (base: string, slot: number, env: Env) => join(runDir(env), `claude-slot-${base}-${slot}`);
+
+/** Do not publish the host's raw resume identifier. */
+export function claudeSessionKey(id: unknown): string | undefined {
+  if (typeof id !== 'string' || !/^[\w-]{1,160}$/.test(id)) return;
+  return 'claude-code:session:' + createHash('sha256').update(id).digest('hex');
+}
 
 function readJson<T>(path: string): T | null {
   try {
@@ -55,9 +64,13 @@ function readJson<T>(path: string): T | null {
 
 function writeJson(path: string, value: unknown, env: Env): void {
   mkdirSync(runDir(env), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
-  renameSync(temp, path);
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 export function readRunState(pid: number, env: Env = process.env): RunState | null {
@@ -70,55 +83,31 @@ export function writeRunState(state: RunState, env: Env = process.env): void {
 
 export function readHookState(pid: number, env: Env = process.env): HookState {
   const stored = readJson<Partial<HookState>>(hookStatePath(pid, env));
-  return { hintedSeq: Number(stored?.hintedSeq) || 0, stopSeq: Number(stored?.stopSeq) || 0 };
+  const key = stored?.key;
+  return {
+    key: typeof key === 'string' && /^claude-code:session:[a-f0-9]{64}$/.test(key) ? key : undefined,
+    nativeId: typeof stored?.nativeId === 'string' && claudeSessionKey(stored.nativeId) === key ? stored.nativeId : undefined,
+    processStart: stored?.processStart,
+    hintedSeq: Number(stored?.hintedSeq) || 0,
+  };
 }
 
 export function writeHookState(pid: number, state: HookState, env: Env = process.env): void {
   writeJson(hookStatePath(pid, env), state, env);
 }
 
-export function removeRunFiles(pid: number, env: Env = process.env): void {
-  rmSync(statePath(pid, env), { force: true });
-  rmSync(hookStatePath(pid, env), { force: true });
+/** Observe atomic file replacement, including when the first hook runs after MCP starts. */
+export function watchHookState(pid: number, env: Env, changed: () => void, signal: AbortSignal): void {
+  const path = hookStatePath(pid, env);
+  watchFile(path, { persistent: false, interval: 250 }, changed);
+  signal.addEventListener('abort', () => unwatchFile(path, changed), { once: true });
 }
 
-/**
- * The registration key for a Claude Code session: one per machine and project
- * directory, so that restarting Claude Code in a project comes back as the
- * same hub session with its mailbox. A second session running in the same
- * directory at the same time takes the next slot and is a separate session.
- */
-export function claimSessionKey(
-  input: { host: string; projectDir: string; claudePid: number },
-  env: Env = process.env,
-): { key: string; release: () => void } {
-  const base = createHash('sha256').update(`${input.host}\0${input.projectDir}`).digest('hex').slice(0, 24);
-  mkdirSync(runDir(env), { recursive: true, mode: 0o700 });
-  for (let slot = 0; ; slot++) {
-    const path = slotPath(base, slot, env);
-    let mine = false;
-    try {
-      const fd = openSync(path, 'wx', 0o600);
-      writeFileSync(fd, String(input.claudePid));
-      closeSync(fd);
-      mine = true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      const holder = Number(readJson<number>(path));
-      if (holder === input.claudePid) {
-        mine = true;
-      } else if (!Number.isInteger(holder) || holder <= 1 || !isAlive(holder)) {
-        // Left behind by a session that is gone. Take it over.
-        rmSync(path, { force: true });
-        slot--;
-        continue;
-      }
-    }
-    if (mine) {
-      return {
-        key: `claude-code:${base}${slot === 0 ? '' : `#${slot + 1}`}`,
-        release: () => rmSync(path, { force: true }),
-      };
-    }
-  }
+export function removeRunFiles(pid: number, env: Env, key: string): void {
+  const state = readRunState(pid, env);
+  if (state && (state.serverPid !== process.pid || state.key !== key)) return;
+  rmSync(statePath(pid, env), { force: true });
+  // A newer SessionStart may already have handed us the next conversation.
+  const next = readHookState(pid, env).key;
+  if (!next || next === key) rmSync(hookStatePath(pid, env), { force: true });
 }

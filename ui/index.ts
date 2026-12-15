@@ -1,7 +1,7 @@
 import {
   ArrowRight, ChevronDown, Eye, EyeOff, ListFilter, LockKeyhole,
-  LogOut, MessagesSquare, MonitorUp, PanelsTopLeft, PenLine, Plus, RefreshCw, Search,
-  Server, UsersRound,
+  LogOut, MessagesSquare, MonitorUp, PanelsTopLeft, PenLine, Plus, RefreshCw, Route, Search,
+  Server, Settings2, ShieldCheck, UserPlus, UsersRound,
 } from 'lucide';
 import { HubClient, HubRequestError } from '../src/client.ts';
 import type { Message, Session, User } from '../src/protocol.ts';
@@ -9,7 +9,7 @@ import { dialog, dismiss, errorText } from './dialog.ts';
 import { agentName, avatar, button, byId, dropdown, el, icon, toast } from './elements.ts';
 import { empty, emptyHub, messageList, recipient, sessionList, userList } from './listing.ts';
 import { compactMap, loginDiagram, network } from './network.ts';
-import { Panels } from './panels.ts';
+import { joinFromLink, Panels } from './panels.ts';
 
 const app = byId('app');
 const login = byId('login');
@@ -49,7 +49,7 @@ function logout(message = '') {
   dismiss();
   toast('');
   app.hidden = true;
-  for (const id of ['listing', 'map', 'actions', 'filters', 'profile', 'identity', 'foot', 'health']) byId(id).replaceChildren();
+  for (const id of ['listing', 'map', 'actions', 'filters', 'profile', 'account-actions', 'identity', 'foot', 'health']) byId(id).replaceChildren();
   input.value = '';
   token.value = '';
   setVisible(false);
@@ -142,7 +142,24 @@ class Dashboard {
     nav[2]!.hidden = !!user;
     identity.replaceChildren(avatar(user?.name || 'admin', name), el('span', 'account-name', name), icon(ChevronDown, 15));
     byId('profile').replaceChildren(el('strong', '', user ? '@' + user.name : 'Hub admin'),
-      el('small', '', location.host));
+      el('small', '', (user?.role === 'owner' ? 'Owner · ' : '') + location.host));
+    const menu = (label: string, glyph: Parameters<typeof icon>[0], action: () => void) => {
+      const item = el('button', '', icon(glyph), label);
+      item.type = 'button';
+      item.onclick = () => { setAccount(false); action(); };
+      return item;
+    };
+    byId('account-actions').replaceChildren(...[
+      user && menu('Routing', Route, () => this.panels.routing()),
+      user && menu('Permissions', ShieldCheck, () => void this.panels.permissions()),
+      this.manages && menu('Invitations', UserPlus, () => void this.panels.invitations()),
+      this.manages && menu('Hub settings', Settings2, () => void this.panels.hubSettings()),
+    ].filter((item): item is HTMLButtonElement => !!item));
+  }
+
+  /** Owners and the admin can invite people and change the hub's settings. */
+  get manages() {
+    return !this.user || this.user.role === 'owner';
   }
 
   current = () => workspace === this;
@@ -172,8 +189,10 @@ class Dashboard {
     const actions = byId('actions');
     actions.replaceChildren();
     if (this.page === 'sessions') actions.append(button('Connect device', this.setup, 'secondary', MonitorUp));
+    if (this.manages && this.page !== 'messages') actions.append(button('Invite', () => this.panels.newInvitation(), 'secondary', UserPlus));
     if (!this.user && this.page !== 'messages') actions.append(button('Add user', () => this.panels.addUser(), 'primary', Plus));
     if (this.user) {
+      if (this.page === 'messages') actions.append(button('Routing', () => this.panels.routing(), 'secondary', Route));
       const compose = button('New message', () => this.panels.compose(), 'primary', PenLine);
       compose.disabled = true;
       actions.append(compose);
@@ -214,10 +233,7 @@ class Dashboard {
       this.panels.syncConversation(this.messages);
       this.ready = true;
       const compose = document.querySelector<HTMLButtonElement>('#actions button.primary');
-      if (compose && this.user) {
-        compose.disabled = !this.sessions.some(s => this.panels.canMessage(s));
-        compose.title = compose.disabled ? 'Connect another session first' : '';
-      }
+      if (compose && this.user) compose.disabled = false;
       this.lastSync = Date.now();
       byId('health').className = 'online';
       byId('health').replaceChildren(el('i', 'dot'), 'Hub online');
@@ -297,7 +313,7 @@ class Dashboard {
     const title = pages[page].toLowerCase();
     const items = page === 'sessions' ? sessions.filter(s =>
       statusFilter(s.status === 'online', this.status) && (!this.kind || this.kind === s.agent) &&
-      matches(query, s.id, s.name, s.host, s.repo, s.dir, s.branch, s.summary, agentName(s.agent)))
+      matches(query, s.id, s.name, s.host, s.repo, s.dir, s.branch, s.summary, agentName(s.agent), ...(s.work?.files ?? [])))
       : page === 'messages' ? this.messages.filter(m =>
         (!this.kind || m.kind === this.kind) && matches(query, m.body, m.from.name, m.to, m.thread, m.id, m.from.id,
           sessions.find(s => s.id === m.from.id)?.name ?? null, recipient(m, sessions)))
@@ -309,7 +325,7 @@ class Dashboard {
     map.hidden = page !== 'sessions' || !items.length;
     if (!map.hidden) {
       const mapped = items as Session[];
-      const signature = JSON.stringify(mapped.map(s => [s.id, s.name, s.status, s.host, s.agent]));
+      const signature = JSON.stringify(mapped.map(s => [s.id, s.name, s.status, s.host, s.agent, s.summary]));
       if (this.mapKey !== signature) {
         this.mapKey = signature;
         const open = (s: Session) => panels.session(this.sessions.find(row => row.id === s.id) || s);
@@ -407,8 +423,14 @@ document.addEventListener('visibilitychange', () => {
   else window.clearTimeout(timer);
 });
 setVisible(false);
+// An invite's code arrives in the fragment. Take it out of the address bar and history at once.
+const invited = /^#join=(ci_[A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
+if (location.hash.startsWith('#join=')) history.replaceState(null, '', location.pathname);
 let saved = '';
 try { saved = sessionStorage.getItem(key) || ''; } catch { /* Enter a token below. */ }
 login.hidden = false;
-if (saved) void connect(saved);
+if (invited) {
+  logout();
+  joinFromLink(invited, value => void connect(value));
+} else if (saved) void connect(saved);
 else logout();

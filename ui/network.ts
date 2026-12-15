@@ -13,15 +13,16 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
 export const deviceIcon = (name: string) => /server|linux|vm-|runner|ci-|ec2/i.test(name) ? Server
   : /desktop|studio|imac|mini|workstation/i.test(name) ? Monitor : Laptop;
 
-type NodeInfo = Pick<Session, 'name' | 'agent' | 'host' | 'status'>;
+type NodeInfo = Pick<Session, 'name' | 'agent' | 'host' | 'status'> & { summary?: string | null };
 
 function mapNode(session: NodeInfo, click?: () => void) {
   const node = click ? button('', click, 'map-node') : el('div', 'map-node');
-  const { name, host, status, agent } = session;
+  const { name, host, status, agent, summary } = session;
   node.classList.add(status);
-  node.title = [name, agentName(agent), host, status].filter(Boolean).join(' · ');
+  node.title = [name, summary, agentName(agent), host, status].filter(Boolean).join(' · ');
   node.append(agentIcon(agent), el('span', 'node-meta', el('strong', '', name),
-    host && el('span', 'node-device', icon(deviceIcon(host), 13), el('span', '', host))), el('i', 'dot'));
+    summary ? el('span', 'node-device node-task', el('span', '', summary)) :
+      host && el('span', 'node-device', icon(deviceIcon(host), 13), el('span', '', host))), el('i', 'dot'));
   if (click) node.setAttribute('aria-description', agentName(agent) + ', ' + status);
   return node;
 }
@@ -73,7 +74,7 @@ function diagram<T extends NodeInfo>(nodes: T[], select?: (session: T) => void) 
 }
 
 export function loginDiagram() {
-  return diagram(['claude-code', 'codex', 'cursor', 'human'].map(agent => ({
+  return diagram(['claude', 'codex', 'cursor', 'human'].map(agent => ({
     agent, host: null, status: 'online', name: agent === 'human' ? 'Terminal' : agentName(agent),
   })));
 }

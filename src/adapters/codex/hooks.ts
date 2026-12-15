@@ -15,8 +15,8 @@ const quiet = { stdout: '', exitCode: 0 };
 interface HookState {
   id: string;
   checkedAt: number;
-  hinted: number;
-  first?: string;
+  scannedThrough: number;
+  hintedThrough: number;
 }
 
 function readState(path: string): HookState | undefined {
@@ -52,7 +52,9 @@ export async function runCodexHook(
     // Bound the cost of post-tool checks, especially for parallel tool calls.
     if (event === 'PostToolUse' && previous && now - previous.checkedAt < 3000) return quiet;
 
-    const signal = AbortSignal.timeout(1500);
+    // One deadline for the entire sequence, including a stalled response body.
+    // Keep it short even for hosts that silently ignore the async setting.
+    const signal = AbortSignal.timeout(event === 'SessionEnd' ? 150 : 350);
     const client = new HubClient({ ...config, fetch: (url, init) => fetch(url, { ...init, signal }) });
     if (event === 'SessionEnd') {
       rmSync(path, { force: true });
@@ -66,11 +68,25 @@ export async function runCodexHook(
         ...await sessionInfo(typeof input.cwd === 'string' ? input.cwd : process.cwd()), key, agent: 'codex',
       })).id;
     const { unread } = await client.heartbeat(id);
-    // A read followed by a new arrival between two hooks can leave the same
-    // count. Track the oldest ID as well, without storing any message text.
-    const first = unread ? (await client.inbox(id, { limit: 1 })).messages[0]?.id : undefined;
-    const hint = first && (event !== 'PostToolUse' || unread !== previous?.hinted || first !== previous.first);
-    const state: HookState = { id, checkedAt: now, hinted: unread, first };
+    // Scan one small page of new arrivals per check. Moving past routed
+    // tells lets a later direct question surface even if nobody reads them.
+    const after = previous?.id === id ? previous.scannedThrough ?? 0 : 0;
+    const page = unread ? await client.inbox(id, { after, limit: 16 }) : undefined;
+    // Background hooks can complete out of order. Never replace a newer
+    // check, resurrect closed state or repeat a concurrent inbox reminder.
+    const latest = readState(path);
+    if ((previous && !latest) || (latest && latest.checkedAt >= now)) return quiet;
+    const concurrent = latest?.checkedAt !== previous?.checkedAt;
+    const prior = latest?.id === id ? latest : undefined;
+    const seen = prior?.scannedThrough ?? 0;
+    const hinted = prior?.hintedThrough ?? 0;
+    const scannedThrough = Math.max(seen, page?.cursor ?? 0);
+    // Routed mail stays quiet mid-turn, including when an older direct
+    // message is still unread. A new prompt or session can mention either.
+    const hint = event === 'PostToolUse'
+      ? page?.messages.some((m) => !m.routed && m.seq > seen)
+      : unread > 0 && (!concurrent || scannedThrough > hinted);
+    const state: HookState = { id, checkedAt: now, scannedThrough, hintedThrough: hint ? scannedThrough : hinted };
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const temp = path + '.' + randomUUID() + '.tmp';
     try {

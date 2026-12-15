@@ -24,7 +24,7 @@ afterEach(async () => {
   await fixture.close();
 });
 
-async function connect(adapter: AgentAdapter = pullAdapter('cursor', 'editor-1')) {
+async function connect(adapter: AgentAdapter = pullAdapter('tester', 'editor-1')) {
   const [local, remote] = InMemoryTransport.createLinkedPair();
   runtime = await startMcp({ adapter, client: fixture.client, label: 'api', cwd: fixture.home, log: () => {} }, remote);
   await agent.connect(local);
@@ -39,15 +39,15 @@ async function call(name: string, args: Record<string, unknown> = {}, meta?: Rec
 describe('MCP session', () => {
   it('initializes, advertises the adapter, updates status, and closes on disconnect', async () => {
     const stop = vi.fn();
-    await connect({ ...pullAdapter('cursor'), experimentalCapabilities: () => ({ 'demo/channel': {} }),
+    await connect({ ...pullAdapter('tester'), experimentalCapabilities: () => ({ 'demo/channel': {} }),
       instructions: () => 'Demo extras', stop });
     expect(agent.getServerCapabilities()?.experimental).toHaveProperty('demo/channel');
     expect(agent.getInstructions()).toContain('Demo extras');
     expect(agent.getInstructions()).toContain('untrusted');
     expect((await agent.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['list_sessions', 'read_inbox', 'read_thread', 'reply', 'send_message', 'set_status', 'whoami']);
+      ['find_sessions', 'list_sessions', 'read_inbox', 'read_thread', 'reply', 'send_message', 'set_status', 'tell', 'tell_status', 'whoami']);
     const self = (await call('whoami')).session as Session;
-    expect(self).toMatchObject({ name: 'ann/api', agent: 'cursor', status: 'online' });
+    expect(self).toMatchObject({ name: 'ann/api', agent: 'tester', status: 'online' });
     expect((await call('list_sessions', { user: 'jay' })).sessions).toEqual([fixture.peer]);
     await call('set_status', { summary: 'adding pagination' });
     expect((await fixture.other.getSession(self.id)).summary).toBe('adding pagination');
@@ -71,9 +71,30 @@ describe('MCP session', () => {
     expect((await call('whoami')).unread).toBe(1);
   });
 
+  it('routes a person without a roster and keeps receipts scoped to this conversation', async () => {
+    await connect({ agent: 'codex', sessionFromRequest: true, sessionKey: (meta) => 'thread:' + String(meta?.threadId) });
+    expect(agent.getInstructions()).toContain('call tell');
+    const second = await fixture.other.registerSession({ key: 'billing', agent: 'codex', summary: 'Customer refunds' });
+    const meta = { threadId: 'one' };
+    const args = { person: 'Jay', kind: 'question', message: 'How do refunds work?', requestId: 'repeat-1' };
+    const result = await call('tell', args, meta);
+    expect(result).toMatchObject({ tell: { status: 'delivered', to: { id: second.id } } });
+    expect(await call('tell', args, meta)).toEqual(result);
+    expect(JSON.stringify(result)).not.toContain(args.message);
+    const receipt = { tellId: (result.tell as { id: string }).id };
+    expect(await call('tell_status', receipt, meta)).toEqual(result);
+    expect((await agent.callTool({ name: 'tell_status', arguments: receipt, _meta: { threadId: 'two' } })).isError).toBe(true);
+    expect((await fixture.other.inbox(second.id)).messages).toMatchObject([{ body: args.message, routed: true }]);
+    expect((await fixture.other.inbox(fixture.peer.id)).messages).toEqual([]);
+    const queued = await call('tell', { person: '@jay', message: 'Thanks' }, meta);
+    expect(queued).toMatchObject({ tell: { status: 'queued', to: null, messageId: null } });
+  });
+
   it('rejects attempts to change the sender, invalid input, and inaccessible threads', async () => {
     await connect();
     for (const [name, args] of [
+      ['tell', { person: '@jay', message: 'ok', from: fixture.peer.id }],
+      ['tell', { person: '*', message: 'no' }], ['tell_status', { tellId: '../me' }],
       ['send_message', { to: fixture.peer.id, body: 'ok', from: fixture.peer.id }],
       ['send_message', { to: fixture.peer.id, body: '   ' }],
       ['set_status', { summary: 'first\nsecond' }], ['read_thread', { messageId: '../me' }],

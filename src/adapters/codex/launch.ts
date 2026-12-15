@@ -4,13 +4,30 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { clientFromConfig } from '../../config.ts';
+import { HubClient } from '../../client.ts';
+import { loginFingerprint, requireConfig, type ClientConfig } from '../../config.ts';
+import { codexExecutable } from '../executables.ts';
 import { runBridge } from './bridge.ts';
 import { builtCli, codexMcpConfig } from './install.ts';
 import { CodexConnection, defaultSocket } from './rpc.ts';
 
-function start(args: string[], interactive: boolean) {
-  const child = spawn('codex', args, { stdio: interactive ? 'inherit' : ['ignore', 'ignore', 'inherit'] });
+/** Hooks inherit the check. Set it explicitly for lazy MCP children, which receive a filtered environment. */
+export function codexLaunchSettings(cli: string, login: ClientConfig) {
+  const env = { COMMS_CODEX_LOGIN: loginFingerprint(login) };
+  const overrides = Object.entries(codexMcpConfig(cli))
+    .flatMap(([key, value]) => ['-c', 'mcp_servers.comms.' + key + '=' + JSON.stringify(value)]);
+  // Only the bridge knows the working directory of each loaded thread.
+  overrides.push(
+    '-c', 'mcp_servers.comms.env.COMMS_CODEX_BRIDGE="1"',
+    '-c', 'mcp_servers.comms.env.COMMS_CODEX_LOGIN=' + JSON.stringify(env.COMMS_CODEX_LOGIN),
+  );
+  return { env, overrides };
+}
+
+function start(args: string[], interactive: boolean, env: NodeJS.ProcessEnv) {
+  const child = spawn(codexExecutable(), args, {
+    env: { ...process.env, ...env }, stdio: interactive ? 'inherit' : ['ignore', 'ignore', 'inherit'],
+  });
   const exited = new Promise<number>((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', (code) => resolve(code ?? 1));
@@ -30,7 +47,8 @@ function start(args: string[], interactive: boolean) {
 
 /** Push runs outside the MCP process because Codex can start stdio servers lazily. */
 export async function runCodex(args: string[], log: (message: string) => void): Promise<number> {
-  const client = clientFromConfig();
+  const login = requireConfig();
+  const client = new HubClient(login);
   const controller = new AbortController();
   const { signal } = controller;
   const shutdown = () => controller.abort();
@@ -50,12 +68,11 @@ export async function runCodex(args: string[], log: (message: string) => void): 
     if (args.some((arg) => arg === '--no-daemon' || arg === '--remote' || arg.startsWith('--remote='))) {
       throw new Error('comms codex manages its own server. Use --attach <thread-id> for an existing one.');
     }
-    const config = codexMcpConfig(builtCli());
+    const { env, overrides } = codexLaunchSettings(builtCli(), login);
     folder = mkdtempSync(join(tmpdir(), 'comms-codex-'));
     const path = join(folder, 'bridge.sock');
     const address = 'unix://' + path;
-    const overrides = Object.entries(config).flatMap(([key, value]) => ['-c', 'mcp_servers.comms.' + key + '=' + JSON.stringify(value)]);
-    backend = start(['app-server', '--listen', address, ...overrides], false);
+    backend = start(['app-server', '--listen', address, ...overrides], false, env);
     const serverStopped = backend.exited.then((code) => { throw new Error('Codex app-server exited (' + code + ').'); });
     const deadline = Date.now() + 15_000;
     while (!existsSync(path)) {
@@ -63,7 +80,7 @@ export async function runCodex(args: string[], log: (message: string) => void): 
       await Promise.race([serverStopped, delay(80, undefined, { signal })]);
     }
     bridge = runBridge({ client, connection: new CodexConnection(path), signal, log });
-    tui = start(['--remote', address, ...args], true);
+    tui = start(['--remote', address, ...args], true, env);
     return await Promise.race([tui.exited, serverStopped, bridge.then(() => 0)]);
   } catch (error) {
     if (signal.aborted) return 130;

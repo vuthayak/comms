@@ -1,9 +1,14 @@
-import { ArrowRight, ChevronLeft, ChevronRight, Globe, KeyRound, Mail, MessagesSquare, Pencil, Power, Trash2 } from 'lucide';
-import type { HubClient } from '../src/client.ts';
-import type { CreateUserResponse, Message, MessageKind, Session, User } from '../src/protocol.ts';
+import { ArrowRight, ChevronLeft, ChevronRight, Crown, Globe, KeyRound, Mail, MessagesSquare, Pencil, Plus, Power, Trash2 } from 'lucide';
+import { HubClient } from '../src/client.ts';
+import type { CreateUserResponse, JoinResponse, Message, Session, User } from '../src/protocol.ts';
+import { changeRouting, routingData } from '../src/routing-controls.ts';
+import { compose, deliveryNotice, randomKey } from './compose.ts';
+import { routingView } from './routing.ts';
+import { handleInput, invitationRows, newInvite } from './invitations.ts';
+import { permissions, sessionPanel, toggle } from './permissions.ts';
 import { dialog, dismiss, errorText, panel } from './dialog.ts';
-import { agentIcon, agentName, avatar, button, copyButton, dropdown, el, field, icon, input, presence, select, square, stamp, toast } from './elements.ts';
-import { recipient } from './listing.ts';
+import { agentIcon, agentName, avatar, button, copyButton, el, field, icon, input, presence, square, stamp, toast } from './elements.ts';
+import { isHubNotice, kindLabels, recipient } from './listing.ts';
 import { network } from './network.ts';
 
 export interface Workspace {
@@ -23,8 +28,24 @@ function detail(name: string, value: string | HTMLElement) {
   return el('div', 'detail', el('dt', '', name), el('dd', '', value));
 }
 
-function randomKey() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+/** What the session's branch is changing, when the hub shares it. */
+function workDetails(s: Session): HTMLElement[] {
+  const work = s.work;
+  if (!work) return [];
+  const shown = work.files.slice(0, 12);
+  const more = work.files.length - shown.length + (work.moreFiles ?? 0);
+  const rows: HTMLElement[] = [];
+  if (shown.length) {
+    rows.push(detail('Changing', el('div', 'stack', ...shown.map(f => el('code', '', f)), more > 0 && el('small', '', 'and ' + more + ' more'))));
+  }
+  if (work.commits.length) rows.push(detail('Commits', el('div', 'stack', ...work.commits.map(c => el('span', '', c)))));
+  return rows;
+}
+
+/** An http: address someone else would use: tokens to and from it cross the network unencrypted. */
+function plainHttp(url: string) {
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
 }
 
 // Only opaque device and session IDs outlive the tab. Tokens and messages
@@ -47,12 +68,22 @@ function instructions() {
     el('p', '', 'Install the comms CLI, then run this command and paste your personal user token when prompted.'),
     copyLine('comms login --url ' + location.origin + ' --token-stdin', 'Copy login command'),
     local && el('p', 'notice', 'This address works on this computer only. On another device, use a reachable hub address from the server’s startup output.'),
-    el('h3', '', '2. Choose an agent'),
-    copyLine('comms install claude', 'Copy Claude Code command'),
+    el('h3', '', '2. Connect your agents'),
+    el('p', '', 'Choose your agents during setup, or use the individual commands below.'),
+    copyLine('comms init', 'Copy setup command'),
+    el('section', 'connect-family', el('strong', '', 'Claude'),
+      el('p', 'description', 'Code covers the desktop Code tab and the terminal.'),
+      copyLine('comms install claude', 'Copy Claude Code command'),
+      el('p', 'description', 'Chat is optional and connects the desktop Chat tab.'),
+      copyLine('comms install claude-desktop', 'Copy Claude Chat command')),
+    el('strong', '', 'Codex'),
     copyLine('comms install codex', 'Copy Codex command'),
-    el('p', '', 'Restart your agent and approve the hooks you want. Launch Codex with comms codex for live delivery.'),
+    el('strong', '', 'Cursor'),
+    copyLine('comms install cursor', 'Copy Cursor command'),
+    el('p', '', 'Quit and reopen your app and review the hooks you want. Launch Codex with comms codex for live delivery.'),
     el('h3', '', '3. Check the connection'),
-    el('p', '', 'Ask the agent to use the comms whoami tool. Its address will appear in Sessions.'),
+    el('p', '', 'Cursor and Claude Chat open an inbox when a conversation first uses comms. Ask the agent to use comms whoami or run this check.'),
+    copyLine('comms doctor', 'Copy check command'),
   ].filter(item => item !== false);
 }
 
@@ -181,12 +212,109 @@ export class Panels {
     panel('Manage user', [
       el('div', 'person', avatar(user.name, user.displayName),
         el('div', 'stack', el('strong', '', user.displayName || user.name), el('small', '', '@' + user.name))),
-      el('dl', '', detail('Added', stamp(user.createdAt)), detail('Sessions', active.length + ' online · ' + owned.length + ' total')),
+      el('dl', '', detail('Added', stamp(user.createdAt)), detail('Role', user.role === 'owner' ? 'Owner' : 'Member'),
+        detail('Sessions', active.length + ' online · ' + owned.length + ' total')),
       list,
       el('div', 'panel-actions',
+        button(user.role === 'owner' ? 'Make member' : 'Make owner', () => this.changeRole(user), 'secondary', Crown),
         button('Replace token', () => this.replaceToken(user), 'secondary', KeyRound),
         button('Remove user', () => this.removeUser(user), 'danger-text', Trash2)),
     ]);
+  }
+
+  private changeRole(user: User) {
+    const promote = user.role !== 'owner';
+    panel((promote ? 'Make @' + user.name + ' an owner?' : 'Make @' + user.name + ' a member?'), [
+      el('p', '', promote
+        ? 'Owners can invite people, revoke invitations and change hub settings such as work sharing.'
+        : 'They will no longer be able to invite people or change hub settings. Invitations they created stay valid until revoked.'),
+    ], { submit: { label: promote ? 'Make owner' : 'Make member', save: async () => {
+      await this.workspace.client.adminSetRole(user.name, promote ? 'owner' : 'member');
+      this.done('@' + user.name + ' is now ' + (promote ? 'an owner' : 'a member'));
+    } } });
+  }
+
+  // -- invitations, permissions and hub settings ------------------------------
+
+  private get admin() {
+    return !this.workspace.user;
+  }
+
+  newInvitation() {
+    newInvite(async request => {
+      const result = await this.workspace.client.invite(request, this.admin);
+      return this.workspace.current() ? result : undefined;
+    });
+  }
+
+  async invitations() {
+    const { client } = this.workspace;
+    let invites;
+    try {
+      invites = await client.listInvites(this.admin);
+    } catch (reason) {
+      toast(errorText(reason));
+      return;
+    }
+    if (!this.workspace.current()) return;
+    panel('Invitations', [
+      el('p', 'description', 'Each link lets one person join as a member. Revoke a link you no longer need.'),
+      invitationRows(invites, id => client.revokeInvite(id, this.admin).then(() => {}), () => {
+        toast('Invitation revoked');
+        void this.invitations();
+      }),
+      el('div', 'panel-actions', button('New invitation', () => this.newInvitation(), 'primary', Plus)),
+    ]);
+  }
+
+  async permissions() {
+    const { client, user } = this.workspace;
+    if (!user) return;
+    let policy;
+    try {
+      policy = await client.getPolicy();
+    } catch (reason) {
+      toast(errorText(reason));
+      return;
+    }
+    if (!this.workspace.current()) return;
+    const view = permissions(policy, user.name);
+    panel('Permissions', view.content, {
+      subtitle: 'These are your defaults. Open one of your sessions to customize it. Custom settings stay in effect when you change defaults.',
+      submit: { label: 'Save permissions', save: async () => {
+        await client.setPolicy(view.read(), policy);
+        this.done('Permissions saved');
+      } },
+    });
+  }
+
+  async hubSettings() {
+    const { client } = this.workspace;
+    let settings;
+    try {
+      settings = await client.hubSettings(this.admin);
+    } catch (reason) {
+      toast(errorText(reason));
+      return;
+    }
+    if (!this.workspace.current()) return;
+    const share = toggle('Share work context', settings.shareWork);
+    const content: (HTMLElement | false)[] = [
+      el('dl', '',
+        detail('Workspace', settings.workspace ?? '—'),
+        detail('Access', settings.network ? 'Your network' : 'This computer only'),
+        detail('Addresses', el('div', 'stack', ...settings.urls.map(url => el('code', '', url))))),
+      !settings.network && el('p', 'notice', 'Teammates on other computers cannot reach this hub yet. On the hub computer, run comms hub stop, then comms hub start --network.'),
+      settings.network && settings.urls.some(plainHttp) && el('p', 'notice', 'Teammates reach this hub over plain HTTP, so tokens and messages can be read on the network. Use a private network or VPN, or put HTTPS in front of the hub.'),
+      el('div', 'rules', el('label', 'switch-line', el('strong', '', 'Share work context'), share),
+        el('p', 'description', 'Sessions publish the files their branch changes and their commit subjects, so people can find who works on what and get notified about overlapping work. Turning this off erases what was shared.')),
+    ];
+    panel('Hub settings', content.filter((item): item is HTMLElement => !!item), {
+      submit: { label: 'Save settings', save: async () => {
+        if (share.checked !== settings.shareWork) await client.setHubSettings({ shareWork: share.checked }, this.admin);
+        this.done('Hub settings saved');
+      } },
+    });
   }
 
   private replaceToken(user: User) {
@@ -237,13 +365,29 @@ export class Panels {
       el('dl', '',
         detail('Device', s.host || '—'), detail('Repository', s.repo || s.dir || '—'), detail('Branch', s.branch || '—'),
         detail('Last seen', stamp(s.lastSeenAt)), detail('Status update', s.summary || '—'),
+        ...workDetails(s),
         detail('Session ID', el('span', 'inline', el('code', '', s.id), copyButton(s.id, 'Copy session ID')))),
       actions,
     ];
     if (mine) content.push(el('div', 'panel-actions owner-actions',
       button('Edit session', () => this.edit(s), 'quiet', Pencil),
       s.status === 'online' && button('Mark offline', () => this.disconnect(s), 'danger-text', Power)));
-    panel('Session details', content);
+    const form = panel('Session details', content);
+    if (!mine) return;
+    const loading = el('small', '', 'Loading session permissions…');
+    form.querySelector('.dialog-body')!.append(loading);
+    const { client } = this.workspace;
+    void client.getSessionPolicy(s.id).then(({ defaults, overrides }) => {
+      if (!form.isConnected || !dialog.open || !this.workspace.current()) return;
+      sessionPanel(s, content.slice(0, 1), content.slice(1), {
+        defaults, overrides, save: async next => {
+          await client.setSessionPolicy(s.id, next, overrides);
+          this.done('Permissions saved for ' + s.name);
+        },
+      });
+    }).catch(reason => {
+      if (form.isConnected) loading.textContent = 'Could not load session permissions. ' + errorText(reason);
+    });
   }
 
   private edit(s: Session) {
@@ -276,58 +420,43 @@ export class Panels {
     } } });
   }
 
+  routing() {
+    const { user, client } = this.workspace;
+    if (!user) return;
+    const view = routingView(() => routingData(client, user.name), action => changeRouting(client, action));
+    panel('Routing', [view], { subtitle: 'Messages sent by name to or from @' + user.name + '.' });
+  }
+
   compose(session?: Session, reply?: Message) {
     const { user, sessions, client } = this.workspace;
     if (!user) return;
-    const targets = sessions.filter(s => this.canMessage(s));
-    const to = select('Recipient', [['', 'Choose a session'], ...targets.map((s): [string, string] =>
-      [s.id, s.name + (s.status === 'offline' ? ' (offline)' : '')])], session?.id);
-    to.required = true;
-    const kind = select('Message type', [['note', 'Note'], ['question', 'Question'], ['request', 'Request']]);
-    const body = el('textarea');
-    body.required = true;
-    body.maxLength = 16000;
-    body.rows = 5;
-    body.placeholder = 'Write a message…';
-    const notice = el('small');
-    function explain() {
-      const target = sessions.find(s => s.id === (reply ? reply.from.id : to.value));
-      notice.textContent = target?.status === 'offline' ? 'This session is offline. The hub will hold your message.'
-        : !reply && kind.value === 'note' ? 'Notes wait for the next inbox check.'
-        : 'A direct ' + (reply ? 'reply' : kind.value) + ' may wake an idle agent.';
-    }
-    explain();
-    to.onchange = kind.onchange = explain;
-    const content: HTMLElement[] = reply ? [
-      el('p', 'description', 'Replying to ' + reply.from.name),
-      el('blockquote', '', reply.body),
-    ] : [field('To', dropdown(to)), field('Message type', dropdown(kind))];
-    content.push(field('Message', body), notice);
-    let key = randomKey();
-    const form = panel(reply ? 'Reply' : 'New message', content, {
+    compose({
       subtitle: 'Sending as @' + user.name + ' from this browser.',
-      submit: { label: reply ? 'Send reply' : 'Send message', save: async () => {
-        const text = body.value.trim();
-        if (!text) throw new Error('Write a message before sending.');
-        const request = {
-          body: text, idempotencyKey: key,
-          kind: (reply ? 'reply' : kind.value) as MessageKind,
-          to: reply ? undefined : to.value,
-          replyTo: reply?.id,
-        };
-        // Never send as someone's coding agent, even if this user owns it.
+      tell: async request => {
         const sender = await this.join();
         if (!this.workspace.current()) return;
-        if (sender.id === (reply?.from.id || request.to)) throw new Error('Choose another session. This is your browser.');
-        const sent = await client.send({ ...request, from: sender.id });
+        const { tell } = await client.tell({ ...request, from: sender.id });
         if (!this.workspace.current()) return;
         dismiss();
-        toast('Sent to ' + sent.recipients.map(s => s.name).join(', '));
-        this.workspace.filter('messages', '');
-      } },
+        toast(deliveryNotice(tell));
+        if (tell.status === 'delivered') this.workspace.filter('messages', '');
+        else this.routing();
+      },
+      direct: {
+        targets: sessions.filter(s => this.canMessage(s)), session, reply,
+        send: async request => {
+          // Never send as someone's coding agent, even if this user owns it.
+          const sender = await this.join();
+          if (!this.workspace.current()) return;
+          if (sender.id === (reply?.from.id || request.to)) throw new Error('Choose another session. This is your browser.');
+          const sent = await client.send({ ...request, from: sender.id });
+          if (!this.workspace.current()) return;
+          dismiss();
+          toast('Sent to ' + sent.recipients.map(s => s.name).join(', '));
+          this.workspace.filter('messages', '');
+        },
+      },
     });
-    form.oninput = () => { key = randomKey(); };
-    if (session || reply) body.focus();
   }
 
   // The listing already receives recent messages. Only reload a thread if a
@@ -361,10 +490,10 @@ export class Panels {
           if (m.seq <= open.lastSeq) continue;
           const item = el('article', m.id === message.id ? 'selected' : '',
             el('div', 'thread-heading', el('strong', '', m.from.name), icon(ArrowRight, 15),
-              el('span', '', recipient(m, this.workspace.sessions)), el('span', 'kind ' + m.kind, m.kind)),
+              el('span', '', recipient(m, this.workspace.sessions)), kindLabels(m)),
             el('p', 'body', m.body),
             el('div', 'thread-meta', stamp(m.createdAt),
-              user && m.from.id !== this.senderId && button('Reply', () => this.compose(undefined, m), 'quiet', Mail)));
+              user && m.from.id !== this.senderId && !isHubNotice(m) && button('Reply', () => this.compose(undefined, m), 'quiet', Mail)));
           list.append(item);
           open.lastSeq = m.seq;
           ids.push(m.id);
@@ -387,4 +516,67 @@ export class Panels {
     this.conversation = open;
     await load();
   }
+}
+
+/**
+ * Joining from an invite link, before anyone signs in. The code stays in
+ * memory only; the address bar was already cleared.
+ */
+export async function joinFromLink(code: string, signIn: (token: string) => void) {
+  const client = new HubClient({
+    url: location.origin, token: '', timeoutMs: 10_000,
+    fetch: (url, init) => fetch(url, { ...init, cache: 'no-store', redirect: 'error' }),
+  });
+  let check;
+  try {
+    check = await client.checkInvite(code);
+  } catch (reason) {
+    panel('Invitation unavailable', [el('p', '', errorText(reason))]);
+    return;
+  }
+  if (!check.valid) {
+    panel('Invitation unavailable', [el('p', '', 'This invitation is invalid, expired, revoked or already used. Ask the person who invited you for a new link.')]);
+    return;
+  }
+  const where = check.workspace ?? location.host;
+  const handle = handleInput(check.name ?? '');
+  handle.required = true;
+  if (check.name) handle.readOnly = true;
+  const display = input('e.g. Alex Chen', '', 80);
+  const link = location.origin + '/#join=' + code;
+  const content: (HTMLElement | false)[] = [
+    el('p', 'description', (check.invitedBy ? '@' + check.invitedBy + ' invited you' : 'You were invited') +
+      '. This link works once and expires ' + stamp(check.expiresAt!) + '.'),
+    plainHttp(location.href) && el('p', 'notice', 'This hub uses plain HTTP, so your new token can be read by others on this network. Join only on a network you trust, such as an office network or VPN.'),
+    field('Your handle', handle, check.name ? 'This invitation is for this handle.' : 'Lowercase letters, numbers, dots, underscores and hyphens. Handles are permanent.'),
+    field('Display name (optional)', display),
+    el('details', '', el('summary', '', 'Join from a terminal instead'),
+      el('p', '', 'Run this and paste the link when asked. It connects your agents on that computer.'),
+      copyLine('comms join --stdin', 'Copy join command'),
+      el('div', 'copy-line', el('code', '', 'Invitation link'), copyButton(link, 'Copy invitation link'))),
+  ];
+  panel('Join ' + where, content.filter((item): item is HTMLElement => !!item), {
+    subtitle: 'Create your account on this hub.',
+    submit: { label: 'Join', save: async () => {
+      const joined = await client.join({ code, name: check.name ?? handle.value, displayName: display.value.trim() || undefined });
+      joinedPanel(joined, signIn);
+    } },
+  });
+}
+
+function joinedPanel(joined: JoinResponse, signIn: (token: string) => void) {
+  const token = input('', joined.token);
+  token.readOnly = true;
+  token.spellcheck = false;
+  token.setAttribute('aria-label', 'Your token');
+  token.onclick = () => token.select();
+  const workspace = joined.workspace ? ' --workspace ' + joined.workspace : '';
+  panel('Welcome, @' + joined.user.name, [
+    el('p', '', 'This is your personal token. Copy it now: it is shown only once and the invitation is used up.'),
+    el('div', 'copy-line', token, copyButton(joined.token, 'Copy token')),
+    el('h3', '', 'Connect this computer’s agents'),
+    copyLine('comms login --url ' + location.origin + ' --token-stdin' + workspace, 'Copy login command'),
+    copyLine('comms init', 'Copy setup command'),
+    el('div', 'panel-actions', button('Open dashboard', () => { dismiss(); signIn(joined.token); }, 'primary', ArrowRight)),
+  ], { secret: true });
 }

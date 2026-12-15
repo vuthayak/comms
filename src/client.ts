@@ -4,12 +4,29 @@
  */
 import { EVENT_MESSAGE } from './events.ts';
 import type {
+  ListPendingResponse,
+  ListTellsResponse,
+  PendingItem,
+  RoutingSettings,
+  Tell,
+  TellRequest,
+  TellResponse,
   AckRequest,
   AckResponse,
   AuditResponse,
+  CreateInviteRequest,
+  CreateInviteResponse,
   CreateUserRequest,
   CreateUserResponse,
+  HubSettings,
+  Invite,
+  JoinCheckResponse,
+  JoinRequest,
+  JoinResponse,
+  ListInvitesResponse,
   ErrorCode,
+  FindSessionsQuery,
+  FindSessionsResponse,
   HealthResponse,
   HeartbeatResponse,
   InboxMessage,
@@ -19,10 +36,16 @@ import type {
   ListUsersResponse,
   MeResponse,
   Message,
+  AutoCheckResponse,
+  Policy,
+  PolicyResponse,
   RegisterSessionRequest,
+  SessionPolicyOverrides,
+  SessionPolicyResponse,
   SendMessageRequest,
   SendMessageResponse,
   Session,
+  SessionMatch,
   ThreadResponse,
   UpdateSessionRequest,
   User,
@@ -92,7 +115,8 @@ export class HubClient {
     signal?: AbortSignal,
     timeoutMs: number | null = this.timeoutMs,
   ): Promise<Response> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.token}` };
+    // An empty token is for the open routes, such as joining: send no credential at all.
+    const headers: Record<string, string> = this.token ? { authorization: `Bearer ${this.token}` } : {};
     if (body !== undefined) headers['content-type'] = 'application/json';
     const limit = timeoutMs === null ? undefined : AbortSignal.timeout(Math.ceil(timeoutMs));
     const signals = [signal, limit].filter((s): s is AbortSignal => s !== undefined);
@@ -101,6 +125,8 @@ export class HubClient {
       response = await this.fetchImpl(`${this.url}${path}`, {
         method,
         headers,
+        // A hub never redirects. Following one could carry a token, or an invite's account, to another server.
+        redirect: 'error',
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
       });
@@ -146,6 +172,10 @@ export class HubClient {
     return this.request('GET', '/v1/health');
   }
 
+  async connectionStatus(): Promise<MeResponse> {
+    return this.request<MeResponse>('GET', '/v1/me?pending=1');
+  }
+
   async me(): Promise<User> {
     return (await this.request<MeResponse>('GET', '/v1/me')).user;
   }
@@ -166,12 +196,105 @@ export class HubClient {
     return (await this.request<ListSessionsResponse>('GET', `/v1/sessions${query}`)).sessions;
   }
 
+  /** What the caller allows for their own sessions. */
+  async getPolicy(): Promise<Policy> {
+    return (await this.request<PolicyResponse>('GET', '/v1/me/policy')).policy;
+  }
+
+  /** The account policy and the caller's per-session settings, in one call. */
+  getPolicies(): Promise<PolicyResponse> {
+    return this.request('GET', '/v1/me/policy');
+  }
+
+  /** What applies to one of the caller's sessions, its account defaults and its own settings. */
+  getSessionPolicy(sessionId: string): Promise<SessionPolicyResponse> {
+    return this.request('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/policy`);
+  }
+
+  /** Replaces a session's own settings. {} puts it back on the account policy. */
+  /** With `expected` (the overrides as read), the save is refused with conflict if they changed meanwhile. */
+  setSessionPolicy(sessionId: string, overrides: SessionPolicyOverrides, expected?: SessionPolicyOverrides): Promise<SessionPolicyResponse> {
+    return this.request('PUT', `/v1/sessions/${encodeURIComponent(sessionId)}/policy`, { overrides, expected });
+  }
+
+  /** With `expected` (what was read), the save is refused with conflict if the policy changed meanwhile. */
+  async setPolicy(policy: Policy, expected?: Policy): Promise<Policy> {
+    return (await this.request<PolicyResponse>('PUT', '/v1/me/policy', { policy, expected })).policy;
+  }
+
+  /** Asks the hub, just before a fork starts, whether this session may still answer the question automatically. */
+  autoAnswerCheck(sessionId: string, messageId: string, signal?: AbortSignal): Promise<AutoCheckResponse> {
+    return this.request('POST', `/v1/sessions/${sessionId}/auto-check`, { messageId }, signal);
+  }
+
+  /** Who is working on a path, a topic or in a repository, best match first. */
+  async findSessions(query: FindSessionsQuery): Promise<SessionMatch[]> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value) params.set(key, value);
+    return (await this.request<FindSessionsResponse>('GET', `/v1/sessions/find?${params}`)).matches;
+  }
+
   async getSession(idOrName: string): Promise<Session> {
     return (await this.request<{ session: Session }>('GET', `/v1/sessions/${encodeURIComponent(idOrName)}`)).session;
   }
 
   async updateSession(id: string, patch: UpdateSessionRequest): Promise<Session> {
     return (await this.request<{ session: Session }>('PATCH', `/v1/sessions/${id}`, patch)).session;
+  }
+
+  // -- routing: tell a person ----------------------------------------------
+
+  /** Sends to exactly one of a person's sessions, chosen by the hub, or queues it for them. */
+  tell(req: TellRequest): Promise<TellResponse> {
+    return this.request('POST', '/v1/tell', req);
+  }
+
+  /** The caller's own sent tells, newest first. */
+  async tells(limit?: number): Promise<Tell[]> {
+    const query = limit === undefined ? '' : `?limit=${limit}`;
+    return (await this.request<ListTellsResponse>('GET', `/v1/tells${query}`)).tells;
+  }
+
+  async getTell(id: string): Promise<Tell> {
+    return (await this.request<{ tell: Tell }>('GET', `/v1/tells/${encodeURIComponent(id)}`)).tell;
+  }
+
+  /** Tells sent from one of the caller's sessions: all an agent needs to follow up on its own. */
+  async sessionTells(sessionId: string, limit?: number): Promise<Tell[]> {
+    const query = limit === undefined ? '' : `?limit=${limit}`;
+    return (await this.request<ListTellsResponse>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/tells${query}`)).tells;
+  }
+
+  async sessionTell(sessionId: string, tellId: string): Promise<Tell> {
+    return (await this.request<{ tell: Tell }>(
+      'GET', `/v1/sessions/${encodeURIComponent(sessionId)}/tells/${encodeURIComponent(tellId)}`,
+    )).tell;
+  }
+
+  routing(): Promise<RoutingSettings> {
+    return this.request('GET', '/v1/me/routing');
+  }
+
+  /**
+   * Id or name of one of the caller's sessions, or null for none. With
+   * `expectedId` (the default's id as read, or null), the save is refused with
+   * conflict if it changed meanwhile.
+   */
+  setRouting(defaultSession: string | null, expectedId?: string | null): Promise<RoutingSettings> {
+    return this.request('PUT', '/v1/me/routing', { defaultSession, expected: expectedId });
+  }
+
+  /** Tells waiting for the caller to choose a session, oldest first. */
+  async pending(): Promise<PendingItem[]> {
+    return (await this.request<ListPendingResponse>('GET', '/v1/me/pending')).pending;
+  }
+
+  assignPending(id: string, session: string): Promise<TellResponse> {
+    return this.request('POST', `/v1/me/pending/${encodeURIComponent(id)}/assign`, { session });
+  }
+
+  async dismissPending(id: string): Promise<Tell> {
+    return (await this.request<{ tell: Tell }>('POST', `/v1/me/pending/${encodeURIComponent(id)}/dismiss`)).tell;
   }
 
   /** Tells the hub the session is alive. Not needed while `subscribe` holds a stream open. */
@@ -208,8 +331,16 @@ export class HubClient {
   }
 
   /** Every message of a conversation the caller takes part in. Accepts any message id of the thread. */
+  /** A thread as the caller saw it across all their sessions: for a person at a terminal or browser. */
   async thread(messageId: string): Promise<Message[]> {
     return (await this.request<ThreadResponse>('GET', `/v1/threads/${messageId}`)).messages;
+  }
+
+  /** A thread as one session saw it: only the messages it sent or received. What an agent should use. */
+  async sessionThread(sessionId: string, messageId: string): Promise<Message[]> {
+    return (await this.request<ThreadResponse>(
+      'GET', `/v1/sessions/${encodeURIComponent(sessionId)}/thread/${encodeURIComponent(messageId)}`,
+    )).messages;
   }
 
   /** The newest messages the caller's own sessions sent or received, oldest first. */
@@ -309,7 +440,46 @@ export class HubClient {
     }
   }
 
+  // -- invites, joining and hub settings ---------------------------------------
+  // `admin` true uses the admin routes and needs the admin token; otherwise an owner's token.
+
+  /** Whether an invite code is still good, without using it. Needs no token. */
+  checkInvite(code: string): Promise<JoinCheckResponse> {
+    return this.request('POST', '/v1/join/check', { code });
+  }
+
+  /** Spends an invite to create an account. Needs no token; the answer holds the new one. */
+  join(req: JoinRequest): Promise<JoinResponse> {
+    return this.request('POST', '/v1/join', req);
+  }
+
+  invite(req: CreateInviteRequest = {}, admin = false): Promise<CreateInviteResponse> {
+    return this.request('POST', admin ? '/v1/admin/invites' : '/v1/invites', req);
+  }
+
+  async listInvites(admin = false): Promise<Invite[]> {
+    return (await this.request<ListInvitesResponse>('GET', admin ? '/v1/admin/invites' : '/v1/invites')).invites;
+  }
+
+  async revokeInvite(id: string, admin = false): Promise<Invite> {
+    const path = (admin ? '/v1/admin/invites/' : '/v1/invites/') + encodeURIComponent(id);
+    return (await this.request<{ invite: Invite }>('DELETE', path)).invite;
+  }
+
+  hubSettings(admin = false): Promise<HubSettings> {
+    return this.request('GET', admin ? '/v1/admin/settings' : '/v1/hub/settings');
+  }
+
+  setHubSettings(settings: { shareWork: boolean }, admin = false): Promise<HubSettings> {
+    return this.request('PUT', admin ? '/v1/admin/settings' : '/v1/hub/settings', settings);
+  }
+
   // -- admin (needs the admin token) -----------------------------------------
+
+  /** Makes a user an owner or a member. */
+  async adminSetRole(name: string, role: 'owner' | 'member'): Promise<User> {
+    return (await this.request<MeResponse>('PATCH', `/v1/admin/users/${encodeURIComponent(name)}`, { role })).user;
+  }
 
   adminCreateUser(req: CreateUserRequest): Promise<CreateUserResponse> {
     return this.request('POST', '/v1/admin/users', req);

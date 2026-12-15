@@ -4,34 +4,35 @@
  * Two ways a message reaches a Claude Code session:
  *
  *  1. Hooks, the default. The hooks in hooks.ts tell the agent that mail is
- *     waiting, at its next prompt, tool call or end of turn, and it reads it
+ *     waiting at its next prompt or tool call, and it reads it
  *     with read_inbox. Hooks cannot wake an idle session.
  *  2. Channel, when the person turned it on and the session was started with
  *     comms in its channel flags (see channelLoaded). The MCP server pushes
  *     the message as a channel event, and Claude Code starts a turn for it if
  *     the session is idle. Only messages someone is waiting on are pushed;
- *     notes and broadcasts are left to the hooks.
+ *     notes, broadcasts and routed tells are left to the hooks.
+ *
+ * And one way a message is answered without reaching it: when the person
+ * allows automatic answers, a direct question goes to a read-only copy of
+ * the conversation (fork.ts) and the session itself never sees it. If the
+ * copy cannot answer, the question stays unread and the hooks mention it at
+ * the next natural moment; it is not pushed or held as urgent.
  */
-import { hostname } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import type { AdapterContext, AgentAdapter, DeliveryOutcome } from '../../adapter.ts';
-import { MCP_SERVER_NAME, renderPeerMessage, TOOL_READ_INBOX } from '../../adapter.ts';
+import { MCP_SERVER_NAME, renderPeerMessage, shouldWakeSession, TOOL_READ_INBOX } from '../../adapter.ts';
+import { autoAnswer, wantsAutoAnswer } from '../../fork.ts';
+import type { ForkRunner } from '../../fork.ts';
 import type { InboxMessage } from '../../protocol.ts';
-import { channelLoaded, claudePid } from './process.ts';
-import { claimSessionKey, removeRunFiles, writeRunState } from './state.ts';
+import { claudeForkRunner } from './fork.ts';
+import { channelLoaded, claudePid, processStart } from './process.ts';
+import { claudeSessionKey, readHookState, removeRunFiles, watchHookState, writeRunState } from './state.ts';
 import type { RunState } from './state.ts';
 
 export const CHANNEL_CAPABILITY = 'claude/channel';
 export const CHANNEL_NOTIFICATION = 'notifications/claude/channel';
 
-/**
- * Someone is waiting on this message from this session in particular, so it
- * is worth interrupting for. A note expects no answer. A message to "*" or
- * "@user" went to several sessions at once; if each of them jumped to answer,
- * the sender would get a pile of replies, so those wait for the next turn.
- */
-export function isWaitedOn(message: Pick<InboxMessage, 'kind' | 'to'>): boolean {
-  return message.kind !== 'note' && message.to !== '*' && !message.to.startsWith('@');
-}
+export const isWaitedOn = shouldWakeSession;
 
 export interface ClaudeAdapterOptions {
   env?: Record<string, string | undefined>;
@@ -39,16 +40,46 @@ export interface ClaudeAdapterOptions {
   pid?: number;
   /** Overrides channel detection. For tests. */
   channel?: boolean;
+  /** Overrides the read-only copy used for automatic answers. For tests. */
+  forkRunner?: ForkRunner;
+  /** Where the copy runs: the project directory. Default $CLAUDE_PROJECT_DIR, else the current directory. */
+  cwd?: string;
 }
 
 export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter {
   const env = options.env ?? process.env;
   const pid = options.pid ?? claudePid(env);
-  let release: (() => void) | null = null;
+  // The stdio environment is a snapshot. Hooks know about --continue,
+  // /clear and /resume. Without either ID, isolate this connection.
+  const start = processStart(pid);
+  let key = claudeSessionKey(env.CLAUDE_CODE_SESSION_ID) ?? 'claude-code:temporary:' + randomUUID();
+  let nativeId = claudeSessionKey(env.CLAUDE_CODE_SESSION_ID) ? env.CLAUDE_CODE_SESSION_ID : undefined;
+  const sessionKey = () => {
+    const hook = readHookState(pid, env);
+    if (hook.key && hook.processStart === start) {
+      if (hook.key !== key) nativeId = undefined;
+      key = hook.key;
+      if (hook.nativeId) nativeId = hook.nativeId;
+    }
+    return key;
+  };
   let state: RunState | null = null;
 
+  // Automatic answers: which questions a copy is working on, has answered, or gave back.
+  // A copy is bound to the conversation that owned this mailbox when the question arrived.
+  const runnerFor = (conversation: string): ForkRunner => options.forkRunner ?? claudeForkRunner({ sessionId: () => conversation, env });
+  const cwd = options.cwd ?? env.CLAUDE_PROJECT_DIR ?? process.cwd();
+  const forking = new Set<string>();
+  const answered = new Set<string>();
+  const givenBack = new Set<string>();
+  let lastUnread: InboxMessage[] = [];
+  let stopping = new AbortController();
+  const unreadEntries = (messages: InboxMessage[]) => messages
+    .filter((m) => !forking.has(m.id) && !answered.has(m.id))
+    .map((m) => ({ id: m.id, seq: m.seq, waiting: isWaitedOn(m) && !givenBack.has(m.id) }));
+
   const save = (context: AdapterContext, change: Partial<RunState>): void => {
-    if (!state) return;
+    if (!state || context.session.id !== state.sessionId || state.key !== sessionKey()) return;
     state = { ...state, ...change, updatedAt: new Date().toISOString() };
     try {
       writeRunState(state, env);
@@ -60,23 +91,12 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
   return {
     agent: 'claude-code',
 
-    sessionKey() {
-      const claim = claimSessionKey(
-        { host: hostname(), projectDir: env.CLAUDE_PROJECT_DIR || process.cwd(), claudePid: pid },
-        env,
-      );
-      release = claim.release;
-      state = {
-        claudePid: pid,
-        serverPid: process.pid,
-        key: claim.key,
-        sessionId: null,
-        sessionName: null,
-        channel: false,
-        unread: [],
-        updatedAt: new Date().toISOString(),
-      };
-      return claim.key;
+    sessionKey,
+
+    watchSession(changed, signal) {
+      watchHookState(pid, env, () => {
+        if (!signal.aborted && state?.key !== sessionKey()) changed();
+      }, signal);
     },
 
     experimentalCapabilities() {
@@ -93,8 +113,15 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
     },
 
     start(context) {
+      // stop() aborts copies in flight; a mailbox for the next conversation starts fresh.
+      if (stopping.signal.aborted) stopping = new AbortController();
       const channel = options.channel ?? channelLoaded(MCP_SERVER_NAME, pid, env);
-      save(context, { sessionId: context.session.id, sessionName: context.session.name, channel });
+      state = {
+        claudePid: pid, serverPid: process.pid, key: context.key ?? sessionKey(),
+        sessionId: context.session.id, sessionName: context.session.name, channel,
+        unread: [], updatedAt: new Date().toISOString(),
+      };
+      save(context, {});
       context.log(
         channel
           ? 'comms: channel loaded; messages someone is waiting on are pushed into this session'
@@ -103,7 +130,35 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
     },
 
     async deliver(message, context): Promise<DeliveryOutcome> {
-      if (!state?.channel || !isWaitedOn(message)) return 'none';
+      if (!isWaitedOn(message)) return 'none';
+      if (answered.has(message.id)) return 'shown';
+      if (forking.has(message.id) || givenBack.has(message.id)) return 'none';
+      const current = sessionKey();
+      const conversation = nativeId;
+      // Only when this mailbox still belongs to the conversation Claude Code is in, and we know its ID.
+      const ours = (context.key ?? state?.key) === current && claudeSessionKey(conversation) === current;
+      if (wantsAutoAnswer(message, env) && ours && conversation) {
+        // Answer in the background; deliveries are serialized and a copy can take minutes.
+        forking.add(message.id);
+        save(context, { unread: unreadEntries(lastUnread) });
+        const run = stopping.signal;
+        void autoAnswer(message, context, runnerFor(conversation), { cwd, env, signal: run }).then(async (outcome) => {
+          if (run.aborted) return; // stopped meanwhile: this mailbox is gone, its sets were cleared
+          forking.delete(message.id);
+          if (outcome === 'answered') {
+            answered.add(message.id);
+            // Through the mailbox when it offers that, so its own unread list drops the question too.
+            await (context.ack ? context.ack(message) : context.client.ack(context.session.id, { ids: [message.id] }).then(() => {}))
+              .catch((error: unknown) => context.log(`comms: could not mark ${message.id} read: ${(error as Error).message}`));
+          } else {
+            // Declined, failed, or no longer allowed: the session sees it at its next prompt, unhurried.
+            givenBack.add(message.id);
+          }
+          save(context, { unread: unreadEntries(lastUnread) });
+        });
+        return 'none';
+      }
+      if (!state?.channel || state.sessionId !== context.session.id || state.key !== sessionKey()) return 'none';
       try {
         await context.mcp.notification({
           method: CHANNEL_NOTIFICATION,
@@ -126,15 +181,17 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
     },
 
     unread(messages, context) {
-      save(context, {
-        unread: messages.map((m) => ({ id: m.id, seq: m.seq, waiting: isWaitedOn(m) })),
-      });
+      lastUnread = messages;
+      save(context, { unread: unreadEntries(messages) });
     },
 
     stop() {
-      removeRunFiles(pid, env);
-      release?.();
-      release = null;
+      stopping.abort();
+      forking.clear();
+      answered.clear();
+      givenBack.clear();
+      lastUnread = [];
+      if (state) removeRunFiles(pid, env, state.key);
       state = null;
     },
   };

@@ -48,6 +48,11 @@ export function commandLine(pid: number): string | null {
   return out?.trim() || null;
 }
 
+/** An opaque stamp to distinguish a reused PID after an unclean exit. */
+export function processStart(pid: number): string | undefined {
+  return ps(['-o', 'lstart=', '-p', String(pid)])?.trim() || undefined;
+}
+
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

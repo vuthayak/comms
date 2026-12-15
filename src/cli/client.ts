@@ -3,14 +3,15 @@ import { hostname } from 'node:os';
 import { parseArgs } from 'node:util';
 import { renderPeerMessage } from '../adapter.ts';
 import { HubClient } from '../client.ts';
-import { clientFromConfig, DEFAULT_URL, saveConfig } from '../config.ts';
-import { HandleSchema, LIMITS, MessageKindSchema, SendMessageRequestSchema } from '../protocol.ts';
-import type { Session } from '../protocol.ts';
+import { clientFromConfig, DEFAULT_URL, normalizeHubUrl, saveConfig } from '../config.ts';
+import { AudienceSchema, HandleSchema, LIMITS, MessageKindSchema, SendMessageRequestSchema, TellRequestSchema, WorkspaceNameSchema } from '../protocol.ts';
+import type { Audience, Session, SessionPolicyOverrides, Tell } from '../protocol.ts';
 
 export interface CliIo {
   out: (line: string) => void;
   err: (line: string) => void;
-  stdin: (mode?: 'token' | 'body') => Promise<string>;
+  stdin: (mode?: 'token' | 'body' | 'agents') => Promise<string>;
+  interactive?: boolean;
 }
 
 export class UsageError extends Error {}
@@ -32,6 +33,18 @@ function noExtra(args: string[]): void {
   if (args.length) throw new UsageError('Unexpected positional arguments. Check comms --help.');
 }
 
+function audience(raw: string): Audience {
+  const value = raw.trim();
+  const parsed = AudienceSchema.safeParse(value === '*' ? '*' : value === '[]' ? [] :
+    [...new Set(value.split(',').map((name) => name.trim()))]);
+  if (!parsed.success) throw new UsageError("Use '*', '[]' or a comma-separated list of up to 200 lowercase handles.");
+  return parsed.data;
+}
+
+function showAudience(value: Audience): string {
+  return value === '*' ? '*' : value.join(', ') || '[]';
+}
+
 function integer(raw: string | undefined, name: string, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
   if (raw === undefined) return;
   if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) {
@@ -40,10 +53,25 @@ function integer(raw: string | undefined, name: string, min: number, max = Numbe
   return Number(raw);
 }
 
-async function human(client: HubClient): Promise<Session> {
+export async function human(client: HubClient): Promise<Session> {
   const host = hostname();
   const machine = createHash('sha256').update(host).digest('hex').slice(0, 24);
   return client.registerSession({ key: 'human:' + machine, agent: 'human', host });
+}
+
+async function messageBody(io: CliIo, parts: string[], stdin?: boolean): Promise<string> {
+  const body = stdin || (parts.length === 1 && parts[0] === '-')
+    ? (await io.stdin('body')).replace(/\r?\n$/, '') : parts.join(' ');
+  if (!body.trim()) throw new UsageError('Supply a message body or use --stdin.');
+  return body;
+}
+
+function tellLine(tell: Tell): string {
+  return [tell.id, '@' + tell.person, tell.status, tell.reason, tell.messageId].filter(Boolean).join('\t');
+}
+
+function checkTellId(id: string): void {
+  if (!/^t_[\w-]{1,118}$/.test(id)) throw new UsageError('Use a tell ID beginning with t_.');
 }
 
 function sessionLine(session: Session): string {
@@ -61,20 +89,75 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
   };
 
   if (command === 'login') {
-    const { values, positionals } = parse(args, { url: string, token: string, 'token-stdin': { type: 'boolean' }, json });
+    const { values, positionals } = parse(args, { url: string, token: string, 'token-stdin': { type: 'boolean' }, workspace: string, json });
     noExtra(positionals);
+    if (values.workspace !== undefined && !WorkspaceNameSchema.safeParse(values.workspace).success) {
+      throw new UsageError('Invalid workspace name: use lowercase letters, digits or "-", at most 32 characters.');
+    }
     if (values.token && values['token-stdin']) throw new UsageError('Use one of --token or --token-stdin.');
     const token = (values['token-stdin'] || values.token === '-' ? await io.stdin('token') : values.token ?? process.env.COMMS_TOKEN)?.trim();
-    if (!token || /\s/.test(token)) throw new UsageError('Supply a token with --token-stdin, --token <token> or COMMS_TOKEN.');
+    if (!token || /[^!-~]/.test(token)) throw new UsageError('Supply a token with --token-stdin, --token <token> or COMMS_TOKEN.');
     const raw = values.url ?? process.env.COMMS_URL ?? DEFAULT_URL;
-    const url = URL.parse(raw);
-    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      throw new UsageError('Use an HTTP(S) hub URL without credentials, query or fragment.');
+    let url: string;
+    try { url = normalizeHubUrl(raw); } catch (error) { throw new UsageError((error as Error).message); }
+    if (!values['token-stdin'] && values.token === undefined && values.url &&
+        url !== normalizeHubUrl(process.env.COMMS_URL ?? DEFAULT_URL)) {
+      throw new UsageError('Supply --token-stdin or set COMMS_URL and COMMS_TOKEN together for this hub.');
     }
-    const config = { url: url.href.replace(/\/+$/, ''), token };
+    const config = { url, token };
     const user = await new HubClient(config).me();
-    const path = saveConfig(config);
+    const path = saveConfig(config, process.env, values.workspace);
     output(values.json, { user, url: config.url, path }, ['Logged in as ' + user.name + ' on ' + config.url + '.', 'Saved ' + path]);
+    return;
+  }
+
+  if (command === 'policy') {
+    const { values, positionals } = parse(args, {
+      'receive-from': string, 'requests-from': string, 'auto-answer': string, 'auto-answer-from': string, json,
+      session: string, reset: { type: 'boolean' },
+    });
+    noExtra(positionals);
+    if (values.session !== undefined && !values.session.trim()) throw new UsageError('Use --session <user/label or session id>.');
+    if (values.reset && !values.session) throw new UsageError('Use --reset with --session to restore account defaults.');
+    const enabled = values['auto-answer'];
+    if (enabled !== undefined && enabled !== 'on' && enabled !== 'off') throw new UsageError('Use --auto-answer on or off.');
+    const receive = values['receive-from'] === undefined ? undefined : audience(values['receive-from']);
+    const requests = values['requests-from'] === undefined ? undefined : audience(values['requests-from']);
+    const from = values['auto-answer-from'] === undefined ? undefined : audience(values['auto-answer-from']);
+    const editing = receive !== undefined || requests !== undefined || from !== undefined || enabled !== undefined;
+    if (values.reset && editing) throw new UsageError('Use --reset on its own with --session.');
+    const client = clientFromConfig();
+    const session = values.session ? await client.getSession(values.session) : undefined;
+    let scoped = session ? await client.getSessionPolicy(session.id) : undefined;
+    let policy = scoped?.policy ?? await client.getPolicy();
+    if (editing || values.reset) {
+      const changes: SessionPolicyOverrides = {};
+      if (receive !== undefined) changes.receiveFrom = receive;
+      if (requests !== undefined) changes.receiveRequestsFrom = requests;
+      if (from !== undefined || enabled !== undefined) {
+        changes.autoAnswer = {
+          enabled: enabled === undefined ? policy.autoAnswer.enabled : enabled === 'on',
+          from: from ?? policy.autoAnswer.from,
+        };
+      }
+      if (session && scoped) {
+        scoped = await client.setSessionPolicy(session.id, values.reset ? {} : { ...scoped.overrides, ...changes }, scoped.overrides);
+        policy = scoped.policy;
+      } else policy = await client.setPolicy({ ...policy, ...changes }, policy);
+    }
+    const custom = scoped && [
+      scoped.overrides.receiveFrom && 'messages',
+      scoped.overrides.receiveRequestsFrom && 'requests',
+      scoped.overrides.autoAnswer && 'automatic answers',
+    ].filter(Boolean).join(', ');
+    output(values.json, session && scoped ? { session: { id: session.id, name: session.name }, ...scoped } : { policy }, [
+      ...(session && scoped ? ['Session           ' + session.name + ' (' + session.id + ')',
+        'Custom settings   ' + (custom || 'None. Using account defaults.')] : []),
+      'Receive from       ' + showAudience(policy.receiveFrom),
+      'Requests from      ' + showAudience(policy.receiveRequestsFrom),
+      'Automatic answers  ' + (policy.autoAnswer.enabled ? 'on' : 'off'),
+      'Auto-answer from   ' + showAudience(policy.autoAnswer.from),
+    ]);
     return;
   }
 
@@ -98,6 +181,83 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     return;
   }
 
+  if (command === 'find') {
+    const { values, positionals } = parse(args, { file: string, repo: string, json });
+    const q = positionals.join(' ').trim() || undefined;
+    if (!q && !values.file && !values.repo) throw new UsageError('Usage: comms find [words] [--file <path>] [--repo <repo>]');
+    const matches = await clientFromConfig().findSessions({ q, file: values.file, repo: values.repo });
+    output(values.json, { matches }, matches.length
+      ? matches.flatMap((m) => [sessionLine(m.session), ...m.reasons.map((r) => '  ' + printable(r))])
+      : ['Nobody matches. Sessions only show changed paths when the hub runs with --share-work.']);
+    return;
+  }
+
+  if (command === 'tells') {
+    const { values, positionals } = parse(args, { limit: string, json });
+    const [id] = positionals;
+    if (positionals.length > 1 || (id !== undefined && values.limit !== undefined)) {
+      throw new UsageError('Usage: comms tells [<tell-id> | --limit <n>]');
+    }
+    if (id !== undefined) {
+      checkTellId(id);
+      const tell = await clientFromConfig().getTell(id);
+      output(values.json, { tell }, [tellLine(tell)]);
+    } else {
+      const limit = integer(values.limit, 'limit', 1, 100);
+      const tells = await clientFromConfig().tells(limit);
+      output(values.json, { tells }, tells.length ? tells.map(tellLine) : ['No routed messages sent.']);
+    }
+    return;
+  }
+
+  if (command === 'pending') {
+    const { values, positionals } = parse(args, { json });
+    const [verb, id, session] = positionals;
+    if (!positionals.length) {
+      const pending = await clientFromConfig().pending();
+      output(values.json, { pending }, pending.length ? pending.map(item =>
+        [item.id, item.from.name, item.kind, item.reason, 'expires ' + item.expiresAt].join('\t') +
+        '\n  ' + item.body.replace(/\n/g, '\n  ')) : ['No messages waiting for a session.']);
+    } else if (verb === 'assign' && id && session && positionals.length === 3) {
+      checkTellId(id);
+      const { tell } = await clientFromConfig().assignPending(id, session);
+      output(values.json, { tell }, [tellLine(tell)]);
+    } else if (verb === 'dismiss' && id && positionals.length === 2) {
+      checkTellId(id);
+      const tell = await clientFromConfig().dismissPending(id);
+      output(values.json, { tell }, [tellLine(tell)]);
+    } else throw new UsageError('Usage: comms pending [assign <tell-id> <session> | dismiss <tell-id>]');
+    return;
+  }
+
+  if (command === 'routing') {
+    const { values, positionals } = parse(args, { default: string, clear: { type: 'boolean' }, json });
+    noExtra(positionals);
+    if (values.default !== undefined && (!values.default.trim() || values.clear)) {
+      throw new UsageError('Use --default <session> or --clear.');
+    }
+    const client = clientFromConfig();
+    const result = values.clear || values.default !== undefined
+      ? await client.setRouting(values.default ?? null) : await client.routing();
+    output(values.json, result, [result.defaultSession ? 'Fallback session is ' + result.defaultSession.name + '.' :
+      'No fallback session. Unmatched messages wait in your private queue.']);
+    return;
+  }
+
+  if (command === 'tell') {
+    const { values, positionals } = parse(args, { kind: string, stdin: { type: 'boolean' }, 'request-id': string, json });
+    const person = positionals.shift();
+    if (!person) throw new UsageError('Usage: comms tell <person> <body>');
+    if (values.stdin) noExtra(positionals);
+    const client = clientFromConfig();
+    const body = await messageBody(io, positionals, values.stdin);
+    const request = TellRequestSchema.safeParse({ from: 's_pending', person, body, kind: values.kind, requestId: values['request-id'] });
+    if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid tell.');
+    const { tell } = await client.tell({ ...request.data, from: (await human(client)).id });
+    output(values.json, { tell }, [tellLine(tell)]);
+    return;
+  }
+
   if (command === 'send' || command === 'reply') {
     const { values, positionals } = parse(args, {
       kind: string, 'reply-to': string, 'idempotency-key': string, to: string, stdin: { type: 'boolean' }, json,
@@ -108,20 +268,19 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
       throw new UsageError('A reply needs a message ID beginning with m_.');
     }
     const to = values.to ?? (replyTo ? undefined : positionals.shift());
-    if (!to && !replyTo) throw new UsageError('Usage: comms send <to> <body>');
+    if (!to && !replyTo) throw new UsageError('Usage: comms ' + command + ' <recipient> <body>');
     const kind = values.kind ?? (replyTo ? 'reply' : 'note');
     if (!MessageKindSchema.safeParse(kind).success || (kind === 'reply' && !replyTo)) {
       throw new UsageError('Use --kind note, question or request. Replies need --reply-to <message-id>.');
     }
     if (values.stdin) noExtra(positionals);
-    const body = values.stdin || (positionals.length === 1 && positionals[0] === '-')
-      ? (await io.stdin('body')).replace(/\r?\n$/, '') : positionals.join(' ');
-    if (!body.trim()) throw new UsageError('Supply a message body or use --stdin.');
+    // Bind to the current login before waiting for input from a pipe.
+    const client = clientFromConfig();
+    const body = await messageBody(io, positionals, values.stdin);
     const request = SendMessageRequestSchema.safeParse({
       from: 's_pending', to, body, replyTo, kind, idempotencyKey: values['idempotency-key'],
     });
     if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid message.');
-    const client = clientFromConfig();
     const sender = await human(client);
     const result = await client.send({ ...request.data, from: sender.id });
     output(values.json, result, ['Sent ' + result.message.id + ' from ' + sender.name + ' to ' +

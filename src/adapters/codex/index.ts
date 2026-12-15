@@ -1,6 +1,23 @@
-import type { AgentAdapter } from '../../adapter.ts';
+import { shouldWakeSession, type AdapterContext, type AgentAdapter } from '../../adapter.ts';
+import { autoAnswer, wantsAutoAnswer } from '../../fork.ts';
 import type { InboxMessage } from '../../protocol.ts';
 import { CodexConnection, defaultSocket } from './rpc.ts';
+import { codexForkRunner } from './fork.ts';
+
+/** Never hold up a normal delivery while an automatic answer is pending. */
+export async function answerQuestion(
+  message: InboxMessage, context: Pick<AdapterContext, 'client' | 'session' | 'log' | 'ack'>,
+  connection: CodexConnection, threadId: string, signal: AbortSignal,
+): Promise<void> {
+  const outcome = await autoAnswer(message, context, codexForkRunner(connection, threadId), { signal });
+  if (outcome !== 'answered') return;
+  try {
+    if (context.ack) await context.ack(message);
+    else await context.client.ack(context.session.id, { ids: [message.id] });
+  } catch {
+    context.log('Codex automatic reply sent but read receipt failed.');
+  }
+}
 
 export function codexKey(threadId: unknown): string {
   if (typeof threadId !== 'string' || !/^[\w-]{1,160}$/.test(threadId)) {
@@ -9,9 +26,7 @@ export function codexKey(threadId: unknown): string {
   return 'codex:' + threadId;
 }
 
-export function wakesCodex(message: Pick<InboxMessage, 'to' | 'kind'>): boolean {
-  return message.to !== '*' && !message.to.startsWith('@') && message.kind !== 'note';
-}
+export const wakesCodex = shouldWakeSession;
 
 /**
  * Stock Codex passes a thread ID on tool calls, not during MCP initialization.
@@ -21,6 +36,10 @@ export function wakesCodex(message: Pick<InboxMessage, 'to' | 'kind'>): boolean 
 export function codexAdapter(options: { threadId?: string; socket?: string } = {}): AgentAdapter {
   const threadId = options.threadId;
   let connection: CodexConnection | undefined;
+  const controller = new AbortController();
+  // Delivery is ordered by hub sequence. An unread decline may be replayed,
+  // but must never spend another model turn in this mailbox.
+  let attemptedThrough = 0;
   return {
     agent: 'codex',
     sessionFromRequest: !threadId,
@@ -32,6 +51,12 @@ export function codexAdapter(options: { threadId?: string; socket?: string } = {
       if (!threadId || !wakesCodex(message)) return 'none';
       try {
         connection ??= new CodexConnection(options.socket ?? defaultSocket());
+        if (message.autoAnswer && message.seq <= attemptedThrough) return 'none';
+        if (wantsAutoAnswer(message)) {
+          attemptedThrough = message.seq;
+          void answerQuestion(message, context, connection, threadId, controller.signal);
+          return 'none';
+        }
         const receipt = await connection.enqueue(threadId, [message]);
         if (!receipt) return 'none';
         return await connection.confirmed(receipt) ? 'shown' : 'notified';
@@ -40,6 +65,6 @@ export function codexAdapter(options: { threadId?: string; socket?: string } = {
         return 'none';
       }
     },
-    stop() { connection?.close(); },
+    stop() { controller.abort(); connection?.close(); attemptedThrough = 0; },
   };
 }

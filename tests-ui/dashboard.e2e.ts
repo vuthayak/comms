@@ -121,6 +121,29 @@ test('creates, replaces, and revokes a user token with explicit confirmation', a
   await expect(next.me()).rejects.toMatchObject({ status: 401 });
 });
 
+test('session permissions are private, editable from the map and table, and independent of the repository', async ({ page, app }) => {
+  const [first] = app.sessions;
+  const second = await app.alex.client.registerSession({ agent: first!.agent, repo: first!.repo, label: 'review', key: 'other-thread' });
+  await connect(page, app, app.alex.token);
+  await button(page, 'Open session maya/web').click();
+  await expect(page.getByText('Session permissions', { exact: true })).toHaveCount(0);
+  await button(page, 'Close').click();
+  await page.locator('#map').getByRole('button', { name: /alex\/api/ }).click();
+  await page.getByLabel('Messages from', { exact: true }).selectOption('none');
+  await button(page, 'Save permissions').click();
+  await expect(page.locator('#toast')).toContainText('alex/api');
+  expect((await app.alex.client.getSessionPolicy(first!.id)).overrides).toEqual({ receiveFrom: [] });
+  expect((await app.alex.client.getSessionPolicy(second.id)).overrides).toEqual({});
+  await expect(app.maya.client.send({ from: app.sessions[1]!.id, to: first!.id, body: 'hi' })).rejects.toMatchObject({ status: 403 });
+  await app.maya.client.send({ from: app.sessions[1]!.id, to: second.id, body: 'hi' });
+  await button(page, 'Open session alex/api').click();
+  await expect(page.getByLabel('Messages from', { exact: true })).toHaveValue('none');
+  await button(page, 'Use defaults').click();
+  await button(page, 'Save permissions').click();
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  expect((await app.alex.client.getSessionPolicy(first!.id)).overrides).toEqual({});
+});
+
 test('only owners can edit and mark sessions offline', async ({ page, app }) => {
   await connect(page, app, app.alex.token);
   await expect(page.getByRole('link', { name: 'Users' })).toHaveCount(0);
@@ -224,7 +247,7 @@ test('a browser can join without an agent, keep its address and avoid messaging 
   const first = await app.admin.adminCreateUser({ name: 'first' });
   const second = await app.admin.adminCreateUser({ name: 'second' });
   await connect(page, app, first.token);
-  await expect(button(page, 'New message')).toBeDisabled();
+  await expect(button(page, 'New message')).toBeEnabled();
   expect(await app.admin.adminListSessions()).toHaveLength(0);
   await button(page, 'Connect device').click();
   await button(page, 'Join from this browser').click();
@@ -235,7 +258,14 @@ test('a browser can join without an agent, keep its address and avoid messaging 
   await expect(button(page, 'Open session first/laptop')).toBeVisible();
   await page.reload();
   await expect(button(page, 'Open session first/laptop')).toBeVisible();
-  await expect(button(page, 'New message')).toBeDisabled();
+  await expect(button(page, 'New message')).toBeEnabled();
+  await button(page, 'New message').click();
+  await expect(page.getByLabel('Recipient')).toHaveCount(0);
+  await page.getByLabel('Person', { exact: true }).fill('second');
+  await page.locator('textarea').fill('Offline update');
+  await button(page, 'Send message').click();
+  await expect(page.locator('.route-receipt')).toContainText('queued');
+  await button(page, 'Close').click();
   const other = await page.context().newPage();
   await connect(other, app, second.token);
   await button(other, 'Open session first/laptop').click();
@@ -309,4 +339,219 @@ test('can retry after a failed network check when reloading the current tab', as
   await expect(page.getByLabel('Access token')).toHaveAttribute('type', 'password');
   await button(page, 'Connect').click();
   await expect(page.locator('table.sessions')).toBeVisible();
+});
+
+test('an owner invites from the dashboard and a teammate joins from the link', async ({ page, app, browser }) => {
+  await app.admin.adminSetRole('alex', 'owner');
+  await connect(page, app, app.alex.token);
+  await button(page, 'Invite').click();
+  await page.getByLabel(/^Handle/).fill('zoe');
+  await page.getByLabel('Expires after').selectOption('1800');
+  await button(page, 'Create link').click();
+  const field = page.getByRole('textbox', { name: 'Invitation link' });
+  await expect(page.getByRole('dialog')).toContainText('works on this computer only');
+  const link = await field.inputValue();
+  expect(link).toMatch(new RegExp('^' + app.hub.url + '/#join=ci_[A-Za-z0-9_-]{43}$'));
+  await button(page, 'Done').click();
+
+  const other = await browser.newContext();
+  const guest = await other.newPage();
+  const requests: string[] = [];
+  guest.on('request', r => requests.push(r.url()));
+  await guest.goto(link);
+  await expect(guest.getByRole('dialog')).toContainText('@alex invited you');
+  expect(await guest.evaluate(() => location.hash)).toBe('');
+  await expect(guest.getByLabel(/^Your handle/)).toHaveValue('zoe');
+  await expect(guest.getByLabel(/^Your handle/)).toHaveAttribute('readonly', '');
+  await guest.getByLabel('Display name').fill('Zoe Park');
+  await button(guest, 'Join').click();
+  await expect(guest.getByRole('dialog')).toContainText('Welcome, @zoe');
+  const token = await guest.getByLabel('Your token').inputValue();
+  expect(token).toMatch(/^comms_u_/);
+  expect(requests.some(url => url.includes('ci_'))).toBe(false);
+  await button(guest, 'Open dashboard').click();
+  await expect(guest.locator('#health')).toHaveText('Hub online');
+  await expect(guest.locator('#identity')).toContainText('Zoe Park');
+  await guest.locator('#identity').click();
+  await expect(button(guest, 'Invitations')).toHaveCount(0);
+  await expect(button(guest, 'Hub settings')).toHaveCount(0);
+
+  const reuse = await other.newPage();
+  await reuse.goto(link);
+  await expect(reuse.getByRole('dialog')).toContainText('Invitation unavailable');
+  await other.close();
+
+  await page.locator('#identity').click();
+  await button(page, 'Invitations').click();
+  await expect(page.getByRole('dialog')).toContainText('@zoe');
+  await expect(page.getByRole('dialog')).toContainText('used');
+  await button(page, 'New invitation').click();
+  await button(page, 'Create link').click();
+  await button(page, 'Done').click();
+  await page.locator('#identity').click();
+  await button(page, 'Invitations').click();
+  await button(page, 'Revoke').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click();
+  await expect(page.locator('#toast')).toHaveText('Invitation revoked');
+  expect((await app.admin.listInvites(true)).map(i => i.status).sort()).toEqual(['revoked', 'used']);
+});
+
+test('people set their own permissions and the admin manages roles and hub settings', async ({ page, app }) => {
+  await connect(page, app, app.maya.token);
+  await expect(button(page, 'Invite')).toHaveCount(0);
+  await page.locator('#identity').click();
+  await button(page, 'Permissions').click();
+  await page.getByLabel('Messages from', { exact: true }).selectOption('some');
+  await page.getByLabel('Messages from handles').fill('alex, @sam');
+  await page.getByRole('switch', { name: 'Automatic answers' }).check();
+  await page.getByLabel('Answer questions from', { exact: true }).selectOption('some');
+  await page.getByLabel('Answer questions from handles').fill('alex');
+  await button(page, 'Save permissions').click();
+  await expect(page.locator('#toast')).toHaveText('Permissions saved');
+  expect(await app.maya.client.getPolicy()).toEqual({
+    receiveFrom: ['alex', 'sam'], receiveRequestsFrom: '*', autoAnswer: { enabled: true, from: ['alex'] },
+  });
+  await page.locator('#identity').click();
+  await button(page, 'Permissions').click();
+  await page.getByLabel('Messages from handles').fill('Not Valid');
+  await button(page, 'Save permissions').click();
+  await expect(page.getByRole('dialog').locator('.error')).toContainText('valid handles');
+  await button(page, 'Cancel').click();
+
+  await page.locator('#identity').click();
+  await button(page, 'Sign out').click();
+  await connect(page, app);
+  await page.locator('#identity').click();
+  await button(page, 'Hub settings').click();
+  await expect(page.getByRole('dialog')).toContainText('This computer only');
+  await page.getByRole('switch', { name: 'Share work context' }).check();
+  await button(page, 'Save settings').click();
+  await expect(page.locator('#toast')).toHaveText('Hub settings saved');
+  expect((await app.admin.hubSettings(true)).shareWork).toBe(true);
+
+  await tab(page, 'Users');
+  await button(page, 'Manage user Noa Brooks').click();
+  await expect(page.getByRole('dialog')).toContainText('Member');
+  await button(page, 'Make owner').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Make owner', exact: true }).click();
+  await expect(page.locator('#toast')).toHaveText('@noa is now an owner');
+  expect((await app.noa.client.me()).role).toBe('owner');
+});
+
+test('the connect panel covers every agent and the setup check', async ({ page, app }) => {
+  await connect(page, app, app.sam.token);
+  await button(page, 'Connect device').click();
+  const dialog = page.getByRole('dialog');
+  const claude = dialog.locator('section.connect-family');
+  await expect(claude.getByText('Claude', { exact: true })).toHaveCount(1);
+  await expect(claude.locator('code')).toHaveText(['comms install claude', 'comms install claude-desktop']);
+  for (const command of ['comms init', 'comms install claude', 'comms install codex', 'comms install cursor', 'comms install claude-desktop', 'comms doctor']) {
+    await expect(dialog.locator('code', { hasText: new RegExp('^' + command + '$') })).toHaveCount(1);
+  }
+});
+
+test('routes by name, shows a private queue, and assigns once without a broadcast', async ({ page, app }) => {
+  const { sessions, alex, maya } = app;
+  await connect(page, app, maya.token);
+  const send = async (person: string, body: string) => {
+    await button(page, 'New message').click();
+    await page.getByLabel('Person', { exact: true }).fill(person);
+    await page.locator('textarea').fill(body);
+    await button(page, 'Send message').click();
+  };
+  await send('Alex Chen', 'The webhook retries are ready');
+  await expect(page.locator('.messages')).toContainText('Routed');
+  expect((await alex.client.inbox(sessions[0]!.id)).messages.at(-1)).toMatchObject({
+    from: { name: 'maya/browser' }, body: 'The webhook retries are ready', routed: true,
+  });
+  expect((await alex.client.inbox(sessions[4]!.id)).messages).toHaveLength(0);
+  await send('@alex', 'Hi <b>there</b>');
+  await expect(page.locator('.route-receipt').first()).toContainText('queued');
+  await button(page, 'Close').click();
+  const owner = await page.context().newPage();
+  await connect(owner, app, alex.token);
+  await tab(owner, 'Messages');
+  await button(owner, 'Routing').click();
+  const pending = owner.locator('.route-mail');
+  await expect(pending).toContainText('Hi <b>there</b>');
+  await expect(pending.locator('b')).toHaveCount(0);
+  expect(await owner.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('there</b>');
+  await pending.getByRole('combobox').selectOption(sessions[4]!.id);
+  await button(owner, 'Assign').click();
+  await expect(pending).toHaveCount(0);
+  expect((await alex.client.inbox(sessions[4]!.id)).messages).toMatchObject([{ body: 'Hi <b>there</b>', routed: true }]);
+  await owner.getByLabel('Fallback session', { exact: true }).selectOption(sessions[0]!.id);
+  await button(owner, 'Save fallback').click();
+  await expect.poll(async () => (await alex.client.routing()).defaultSession?.id).toBe(sessions[0]!.id);
+  await owner.close();
+  await button(page, 'Routing').click();
+  await expect(page.locator('.route-receipt').first()).toContainText('alex/worker');
+});
+
+test('ambiguous names stay unsent until the sender supplies an exact handle', async ({ page, app }) => {
+  await app.admin.adminCreateUser({ name: 'other', displayName: 'Alex Rivera' });
+  await connect(page, app, app.sam.token);
+  await button(page, 'New message').click();
+  const person = page.getByLabel('Person', { exact: true });
+  await person.fill('Alex');
+  await page.locator('textarea').fill('Check the worker backoff');
+  await button(page, 'Send message').click();
+  await expect(page.locator('dialog [role=alert]')).toContainText('@handle');
+  expect(await app.sam.client.tells()).toEqual([]);
+  await person.fill('@alex');
+  await button(page, 'Send message').click();
+  await expect(page.locator('.messages')).toContainText('worker backoff');
+  expect((await app.sam.client.tells()).map(t => t.to?.name)).toEqual(['alex/worker']);
+});
+
+test('an old permissions form cannot undo a later revocation', async ({ page, app }) => {
+  const client = app.maya.client;
+  const initial = { ...await client.getPolicy(), autoAnswer: { enabled: true, from: ['alex'] } };
+  await client.setPolicy(initial);
+  await connect(page, app, app.maya.token);
+  await page.locator('#identity').click();
+  await button(page, 'Permissions').click();
+  await expect(page.getByRole('switch', { name: 'Automatic answers' })).toBeChecked();
+  const revoked = { ...initial, autoAnswer: { enabled: false, from: [] } };
+  await client.setPolicy(revoked);
+  await page.getByLabel('Requests from', { exact: true }).selectOption('none');
+  await button(page, 'Save permissions').click();
+  await expect(page.locator('dialog [role=alert]')).toContainText('changed');
+  expect(await client.getPolicy()).toEqual(revoked);
+});
+
+test('the queue filters restricted sessions and recovers from a concurrent dismissal', async ({ page, app }) => {
+  const client = app.alex.client;
+  const { tell } = await app.maya.client.tell({ person: 'Alex', from: app.sessions[1]!.id, kind: 'request', body: 'Can you check?' });
+  await client.setSessionPolicy(app.sessions[0]!.id, { receiveRequestsFrom: [] });
+  await connect(page, app, app.alex.token);
+  await tab(page, 'Messages');
+  await button(page, 'Routing').click();
+  const target = page.locator('.route-mail select');
+  await expect(target.locator('option')).toHaveCount(2);
+  await expect(target).not.toContainText('alex/api');
+  await target.selectOption(app.sessions[4]!.id);
+  await client.dismissPending(tell.id);
+  await button(page, 'Assign').click();
+  await expect(page.locator('.route-mail')).toHaveCount(0);
+  await expect(page.locator('.routing [role=alert]')).toContainText('waiting');
+  expect((await client.inbox(app.sessions[4]!.id)).messages).toHaveLength(0);
+});
+
+test('a lost tell receipt can be recovered without duplicate mail', async ({ page, app }) => {
+  await connect(page, app, app.maya.token);
+  await button(page, 'New message').click();
+  await page.getByLabel('Person', { exact: true }).fill('Alex');
+  await page.locator('textarea').fill('Webhook retries');
+  await page.route('**/v1/tell', async route => {
+    await route.fetch();
+    await route.abort();
+  }, { times: 1 });
+  await button(page, 'Send message').click();
+  await expect(page.locator('dialog [role=alert]')).toContainText('Could not reach');
+  await button(page, 'Send message').click();
+  await expect(page.locator('.messages')).toContainText('Webhook retries');
+  expect(await app.maya.client.tells()).toHaveLength(1);
+  const got = await app.alex.client.inbox(app.sessions[0]!.id);
+  expect(got.messages.filter(m => m.body === 'Webhook retries')).toHaveLength(1);
 });

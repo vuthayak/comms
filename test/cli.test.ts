@@ -37,6 +37,102 @@ async function json(args: string[], input = '') {
 }
 
 describe('CLI client', () => {
+  it('distinguishes a tell by handle from an explicit broadcast and reports a stable receipt', async () => {
+    const { other, peer } = fixture;
+    const api = await other.registerSession({ key: 'api', agent: 'codex', summary: 'Customer refunds' });
+    const args = ['tell', '@jay', '--kind', 'question', '--request-id', 'request_01', '--stdin'];
+    const { tell } = await json(args, 'Can you check refunds?\n');
+    expect(tell).toMatchObject({ person: 'jay', status: 'delivered', to: { id: api.id } });
+    expect((await json(args, 'Can you check refunds?')).tell.id).toBe(tell.id);
+    expect((await json(['tells', tell.id])).tell).toEqual(tell);
+    expect((await json(['tells', '--limit', '1'])).tells).toEqual([tell]);
+    expect((await other.inbox(peer.id)).messages).toEqual([]);
+    expect((await other.inbox(api.id)).messages).toHaveLength(1);
+    expect((await json(['send', '@jay', 'Explicit broadcast'])).recipients).toHaveLength(2);
+    expect((await cli(['tell', 'Jay', 'hello'])).stdout).toContain('queued');
+    for (const argv of [['tell', 'jay', 'hi', '--kind', 'reply'], ['tell', 'jay', 'hi', '--to', '*'],
+      ['tells', '../me'], ['pending', 'assign', 'x', 'y'], ['routing', '--default', 'somewhere', '--clear']]) {
+      expect((await cli(argv)).code).toBe(2);
+    }
+  });
+
+  it('assigns or dismisses private mail and lets the account choose or clear a fallback', async () => {
+    const { other, peer, client } = fixture;
+    const first = await client.registerSession({ key: 'one', agent: 'codex' });
+    await client.registerSession({ key: 'two', agent: 'cursor' });
+    const send = async () => (await other.tell({ from: peer.id, person: 'Ann', body: 'Anything else?' })).tell;
+    const a = await send();
+    const b = await send();
+    expect((await json(['pending'])).pending.map((m: { id: string }) => m.id)).toEqual([a.id, b.id]);
+    expect((await json(['pending', 'assign', a.id, first.name])).tell.to.id).toBe(first.id);
+    expect((await json(['pending', 'dismiss', b.id])).tell.status).toBe('dismissed');
+    expect((await json(['pending'])).pending).toEqual([]);
+    expect((await json(['routing', '--default', first.id])).defaultSession.name).toBe(first.name);
+    expect((await json(['routing'])).defaultSession.id).toBe(first.id);
+    expect((await send()).to?.id).toBe(first.id);
+    expect((await json(['routing', '--clear'])).defaultSession).toBeNull();
+  });
+
+  it('pins the login before reading a tell from stdin', async () => {
+    const code = await runCli(['tell', 'Jay', '--stdin'], { out() {}, err() {}, stdin: async () => {
+      vi.stubEnv('COMMS_TOKEN', 'a-different-workspace');
+      return 'Keep the original login';
+    } });
+    expect(code).toBe(0);
+    expect((await fixture.other.inbox(fixture.peer.id)).messages[0]?.from.user).toBe('ann');
+  });
+
+  it('edits by address or ID without pinning unrelated defaults or changing a sibling session', async () => {
+    const reg = { agent: 'codex', repo: 'team/api', dir: 'api' };
+    const first = await fixture.client.registerSession({ ...reg, key: 'thread-one' });
+    const second = await fixture.client.registerSession({ ...reg, key: 'thread-two' });
+    const scoped = (session: string, ...args: string[]) => json(['policy', '--session', session, ...args]);
+    expect((await scoped(first.name, '--requests-from', '[]')).overrides).toEqual({ receiveRequestsFrom: [] });
+    await json(['policy', '--receive-from', 'jay']);
+    const on = await scoped(first.id, '--auto-answer', 'on', '--auto-answer-from', 'jay');
+    expect(on.session.id).toBe(first.id);
+    expect(on.policy.receiveFrom).toEqual(['jay']);
+    expect(on.overrides).toEqual({ receiveRequestsFrom: [], autoAnswer: { enabled: true, from: ['jay'] } });
+    expect((await scoped(second.id)).overrides).toEqual({});
+    expect((await scoped(first.id, '--reset')).policy).toEqual((await json(['policy'])).policy);
+    expect((await cli(['policy', '--session', fixture.peer.name, '--requests-from', '[]'])).code).toBe(1);
+    expect((await cli(['policy', '--reset'])).code).toBe(2);
+    expect((await cli(['policy', '--session', '', '--receive-from', '[]'])).code).toBe(2);
+    expect((await cli(['policy', '--session', first.id, '--reset', '--auto-answer', 'on'])).code).toBe(2);
+  });
+
+  it('reads and edits individual permission lists without enabling unrelated permissions', async () => {
+    const show = async (...args: string[]) => (await json(['policy', ...args])).policy;
+    const initial = { receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: false, from: [] } };
+    expect(await show()).toEqual(initial);
+    expect(await show('--requests-from', '[]')).toEqual({ ...initial, receiveRequestsFrom: [] });
+    const updated = await show('--receive-from', 'jay, kay,jay', '--auto-answer-from', 'jay', '--auto-answer', 'on');
+    expect(updated).toEqual({ receiveFrom: ['jay', 'kay'], receiveRequestsFrom: [], autoAnswer: { enabled: true, from: ['jay'] } });
+    expect((await cli(['policy'])).stdout).toContain('jay, kay');
+    expect((await cli(['policy', '--receive-from', '*', '--auto-answer-from', 'jay,'])).code).toBe(2);
+    expect((await cli(['policy', '--auto-answer', 'yes'])).code).toBe(2);
+    expect(await show()).toEqual(updated);
+    expect((await show('--auto-answer', 'off')).autoAnswer).toEqual({ enabled: false, from: ['jay'] });
+    expect(await fixture.client.listSessions({ user: 'ann' })).toHaveLength(0);
+  });
+
+  it('labels automatic answers in inbox and history independently of the answer body', async () => {
+    const { other, peer } = fixture;
+    await other.setPolicy({ receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: true, from: ['ann'] } });
+    const { message } = await json(['send', peer.name, '--kind', 'question', 'where?']);
+    await other.send({ from: peer.id, replyTo: message.id, auto: true, idempotencyKey: 'auto:' + message.id, body: 'here' });
+    for (const args of [['log'], ['thread', message.id], ['inbox', '--peek']]) {
+      expect((await cli(args)).stdout).toContain('Sent automatically by a read-only copy');
+    }
+    expect((await json(['inbox'])).messages[0].auto).toBe(true);
+  });
+
+  it('never forwards an implicit environment token to a different login URL', async () => {
+    const request = vi.spyOn(globalThis, 'fetch');
+    expect((await cli(['login', '--url', fixture.env.COMMS_URL + '/elsewhere'])).code).toBe(2);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('verifies a login from stdin before saving it, never prints the token and preserves good credentials', async () => {
     const { COMMS_URL: url, COMMS_TOKEN: token, COMMS_HOME: home } = fixture.env;
     vi.stubEnv('COMMS_TOKEN', undefined);

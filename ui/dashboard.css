@@ -161,6 +161,7 @@ nav a[aria-current]::after { position: absolute; content: ''; inset: auto 0 -1px
   text-align: left; white-space: nowrap; line-height: 1.35;
 }
 button.map-node:hover:enabled { background: white; box-shadow: 0 5px 20px #19356b1a; border-color: #8da8ef; }
+.connect-family { display: grid; gap: 10px; min-width: 0; }
 .node-meta, .stack { min-width: 0; display: grid; gap: 3px; }
 .node-meta { flex: 1; }
 .node-meta strong, .node-device span, td .inline > span:last-child, .row-link, .stack > *, .preview > span {
@@ -168,11 +169,15 @@ button.map-node:hover:enabled { background: white; box-shadow: 0 5px 20px #19356
 }
 .node-meta strong { font-size: 14px; letter-spacing: -.022em; }
 .node-device { min-width: 0; font-size: 12px; font-weight: 450; color: var(--muted); display: flex; gap: 5px; align-items: center; }
+.node-task span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  white-space: normal; line-height: 1.25; overflow-wrap: anywhere;
+}
 .agent-icon {
   display: inline-grid; width: 32px; height: 32px; flex: none; border-radius: 9px;
   place-items: center; color: #606b82; background: #eff2f6;
 }
-.agent-icon.claude-code, .agent-icon.claude { color: #d65d2b; background: #fff0e8; }
+.agent-icon.claude-code, .agent-icon.claude-desktop, .agent-icon.claude { color: #d65d2b; background: #fff0e8; }
 .agent-icon.codex { background: #e9f0ff; color: #265bf1; }
 .agent-icon.codex svg { stroke-width: 2.25; }
 .agent-icon.cursor { background: #eeeff2; color: #202431; }
@@ -238,6 +243,7 @@ td button.row-link:hover:enabled { background: transparent; color: var(--blue); 
 .kind.request { background: #fff1df; color: #965815; }
 .kind.question { background: #edf1ff; color: #3652c2; }
 .kind.reply { background: #e6f8f3; color: #13715c; }
+.kind.auto { background: #f4eefc; color: #6b3fa0; text-transform: none; margin-left: 4px; }
 .seen, .added, .handle { font-size: 13px; color: var(--muted); }
 .chevron { color: #919db0; text-align: right; padding: 0 18px 0 4px; }
 .chevron svg { vertical-align: middle; }
@@ -520,7 +526,7 @@ dialog .network { height: min(60vh, 480px); }
   .diagram path.packet { stroke: #91afff; }
   button.map-node:hover:enabled { background: #222d42; }
   .agent-icon { background: #343d50; color: #cad5e8; }
-  .agent-icon.claude-code, .agent-icon.claude { background: #493128; color: #ffa37d; }
+  .agent-icon.claude-code, .agent-icon.claude-desktop, .agent-icon.claude { background: #493128; color: #ffa37d; }
   .agent-icon.codex, .empty-symbol, .kind.question { background: #223661; color: #a5c0ff; }
   .agent-icon.cursor { background: #343d50; color: #f5f7fe; }
   .agent-icon.human { background: #362a59; color: #c8afff; }
@@ -532,4 +538,86 @@ dialog .network { height: min(60vh, 480px); }
   dialog::backdrop { background: #0609149c; }
   .thread article.selected { background: #172544; border-color: #354d83; }
   .toast { background: #e6ecff; color: #1e2b42; }
+}
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Shared by the web and desktop permission editors. */
+.rules { display: grid; gap: 13px; color: var(--body); }
+.rules + .rules { padding-top: 20px; border-top: 1px solid var(--line); }
+.rules h3, .rules strong { color: var(--ink); font-size: 15px; }
+.audience, .switch-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.audience select { min-width: 165px; }
+.audience input { flex-basis: 100%; }
+.audience > small { flex-basis: 100%; overflow-wrap: anywhere; }
+dialog:has(.session-view) { width: min(870px, calc(100% - 32px)); }
+.session-view {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: auto 1fr; gap: 16px 24px;
+}
+.session-identity, .session-meta { display: grid; gap: 12px; min-width: 0; align-content: start; }
+.session-identity .person { gap: 8px; min-width: 0; }
+.session-identity .person strong { font-size: 16px; }
+.session-meta .detail { grid-template-columns: 93px minmax(0, 1fr); }
+.session-meta .detail code { overflow-wrap: anywhere; }
+.session-rules { grid-area: 1 / 2 / 3 / 3; border-left: 1px solid var(--line); padding-left: 24px; align-content: start; }
+.session-rules-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.session-rules-title svg { color: var(--blue); }
+.session-rules-title button { font-size: 12.5px; min-height: 28px; padding: 0 3px; }
+.session-rules .dropdown { flex: 0 1 205px; min-width: 0; }
+.session-rules select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.session-rules .description { margin: -5px 0 3px; }
+form[aria-busy=true] .session-view { pointer-events: none; }
+@media (max-width: 805px) {
+  dialog:has(.session-view) { width: min(480px, calc(100% - 24px)); }
+  .session-view { grid-template-columns: minmax(0, 1fr); }
+  .session-rules { grid-area: auto; border: solid var(--line); border-width: 1px 0; padding: 14px 0; }
+  dialog:has(.session-view) .dialog-foot { position: sticky; bottom: 0; background: Canvas; z-index: 1; padding-block: 12px; }
+}
+@media (max-width: 445px) {
+  .session-rules .dropdown { flex-basis: 100%; }
+  .session-identity .person { gap: 5px; }
+  .session-identity .person .stack { flex: 1; }
+}
+.switch-line { cursor: pointer; }
+input.toggle { appearance: none; padding: 3px; width: 38px; height: 22px; background: #97a1b3; border: 0; border-radius: 99px; cursor: pointer; flex: none; }
+input.toggle::before { display: block; content: ''; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; }
+input.toggle:checked { background: #345cf6; }
+input.toggle:checked::before { margin-left: 16px; }
+input.toggle:disabled { opacity: .5; cursor: default; }
+input.toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) { input.toggle::before { transition: margin .14s; } }
+
+.invitation-rows { display: grid; }
+.invite-row { display: flex; align-items: center; gap: 12px; padding: 13px 0; }
+.invite-row + .invite-row { border-top: 1px solid var(--line); }
+.invite-row > svg { color: var(--muted); }
+.invite-row button { margin-left: auto; }
+.invite-row small { text-transform: capitalize; }
+.copy-line code { overflow-wrap: anywhere; min-width: 0; }
+
+/* Owners and the admin get an Invite action too: let three actions wrap on narrow screens. */
+@media (max-width: 480px) {
+  .actions:has(button + button + button) { flex-wrap: wrap; }
+  .actions:has(button + button + button) button { flex: 1 1 calc(50% - 7px); }
+}
+
+/* Routing is shared by the web dashboard and the device manager. */
+.routing, .route-section, .route-mail, .route-receipt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.routing { gap: 16px; overflow-wrap: anywhere; }
+dialog:has(.routing) { width: min(650px, calc(100% - 24px)); }
+.route-section { padding: 20px 22px; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--small-shadow); }
+.route-section h3 { color: var(--ink); }
+.route-section .description { font-size: 13.5px; color: var(--muted); }
+.route-mail, .route-receipt { border-top: 1px solid var(--line); padding: 14px 0 4px; }
+.route-mail blockquote { white-space: pre-wrap; overflow: auto; max-height: 13em; color: var(--body); unicode-bidi: plaintext; }
+.route-line, .route-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.route-line small { margin-left: auto; }
+.route-actions .dropdown { flex: 1 1 205px; min-width: 0; max-width: 100%; }
+.route-actions select { width: 100%; text-overflow: ellipsis; }
+.route-receipt { gap: 5px; }
+.kind.delivered { background: color-mix(in srgb, var(--green) 9%, transparent); color: var(--green); }
+.kind.queued { color: var(--blue); background: color-mix(in srgb, var(--blue) 9%, transparent); }
+@media (max-width: 520px) {
+  .route-section { padding: 15px; }
+  .route-actions .dropdown { flex-basis: 100%; }
 }

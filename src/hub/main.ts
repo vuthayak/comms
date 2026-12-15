@@ -1,8 +1,9 @@
 /**
  * The hub's own commands, run on the machine that hosts it:
  *
- *   serve [--port 4477] [--host 127.0.0.1] [--data <dir>]
- *   user add <name> [--display "Full Name"]
+ *   serve [--port 4477] [--host 127.0.0.1] [--data <dir>] [--share-work] [--public-url <url>]
+ *   user add <name> [--display "Full Name"] [--owner]
+ *   user role <name> owner|member
  *   user list
  *   user token <name>      issue a new token; the old one stops working
  *   user remove <name>
@@ -10,16 +11,18 @@
  * The user commands work on the database directly, so they need access to the
  * data directory, not a token. `comms hub …` in the CLI calls runHub.
  */
-import { networkInterfaces } from 'node:os';
+import { standalone } from '../runtime.ts';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
+import { normalizeHubUrl } from '../config.ts';
 import { HandleSchema } from '../protocol.ts';
-import { adminTokenPath, hubDataDir, openStore, startHub } from './server.ts';
+import { adminTokenPath, hubDataDir, openStore, reachableAddresses, startHub } from './server.ts';
 
 const USAGE = `Usage:
-  comms hub serve [--port <n>] [--host <address>] [--data <dir>]
-  comms hub user add <name> [--display <full name>] [--data <dir>]
+  comms hub serve [--port <n>] [--host <address>] [--data <dir>] [--share-work] [--public-url <url>]
+  comms hub user add <name> [--display <full name>] [--owner] [--data <dir>]
+  comms hub user role <name> owner|member [--data <dir>]
   comms hub user list [--data <dir>]
   comms hub user token <name> [--data <dir>]
   comms hub user remove <name> [--data <dir>]`;
@@ -43,6 +46,9 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
         host: { type: 'string' },
         data: { type: 'string' },
         display: { type: 'string' },
+        'share-work': { type: 'boolean' },
+        'public-url': { type: 'string' },
+        owner: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -52,7 +58,7 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
     return 2;
   }
   const { values, positionals } = parsed;
-  const [command, sub, name] = positionals;
+  const [command, sub, name, extra] = positionals;
   const dataDir = values.data ?? hubDataDir();
 
   if (values.help || !command) {
@@ -66,9 +72,18 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
       io.err('--port must be a number from 0 to 65535');
       return 2;
     }
+    let publicUrl: string | undefined;
+    if (values['public-url'] !== undefined) {
+      try {
+        publicUrl = normalizeHubUrl(values['public-url']);
+      } catch (err) {
+        io.err('--public-url: ' + (err as Error).message);
+        return 2;
+      }
+    }
     let hub;
     try {
-      hub = await startHub({ dataDir, port, host: values.host });
+      hub = await startHub({ dataDir, port, host: values.host, shareWork: values['share-work'] === true, publicUrl });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       io.err(code === 'EADDRINUSE' ? `port ${port ?? 4477} is already in use; pass --port` : `could not start the hub: ${(err as Error).message}`);
@@ -89,6 +104,9 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
       }
     }
     io.out(`data: ${hub.dataDir}`);
+    io.out(values['share-work']
+      ? 'work context is on: sessions show which paths their branches change and their commit subjects'
+      : 'work context is off. Start with --share-work to let sessions show which paths they are changing');
     if (hub.adminTokenCreated) io.out(`admin token created at ${adminTokenPath(hub.dataDir)}`);
     io.out('Open the hub address in a browser to manage sessions, messages and users.');
     if (hub.store.listUsers().length === 0) io.out('No users yet. Sign in with the admin token and choose Add user, or run comms hub user add <name>.');
@@ -114,6 +132,18 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
         for (const u of users) io.out(u.displayName ? `${u.name}\t${u.displayName}` : u.name);
         return 0;
       }
+      if (sub === 'role') {
+        if (!name || (extra !== 'owner' && extra !== 'member')) {
+          io.err(USAGE);
+          return 2;
+        }
+        if (!store.setRole(name, extra)) {
+          io.err(`no user "${name}"`);
+          return 1;
+        }
+        io.out(`${name} is now ${extra === 'owner' ? 'an owner: they can invite people and change hub settings' : 'a member'}.`);
+        return 0;
+      }
       if (!name || !['add', 'token', 'remove'].includes(sub ?? '')) {
         io.err(USAGE);
         return 2;
@@ -124,13 +154,13 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
           io.err(`"${name}" is not a valid user name: ${handle.error.issues[0]?.message}`);
           return 2;
         }
-        const created = store.createUser(name, values.display ?? null);
+        const created = store.createUser(name, values.display ?? null, values.owner ? 'owner' : 'member');
         if (!created) {
           io.err(`the name "${name}" is in use or was used before; names are not given out twice.`);
           io.err(`For a new token for a current user: comms hub user token ${name}`);
           return 1;
         }
-        io.out(`added ${name}. Their token, shown only now:`);
+        io.out(`added ${name}${values.owner ? ' as an owner' : ''}. Their token, shown only now:`);
         io.out(created.token);
         return 0;
       }
@@ -160,15 +190,9 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
   return 2;
 }
 
-/** This machine's IPv4 addresses on its network interfaces, loopback left out. */
-export function reachableAddresses(): string[] {
-  return Object.values(networkInterfaces())
-    .flatMap((list) => list ?? [])
-    .filter((entry) => entry.family === 'IPv4' && !entry.internal)
-    .map((entry) => entry.address);
-}
+export { reachableAddresses };
 
-const invoked = process.argv[1] ? realpathSync(process.argv[1]) : '';
+const invoked = !standalone && process.argv[1] ? realpathSync(process.argv[1]) : '';
 if (invoked === fileURLToPath(import.meta.url)) {
   process.exitCode = await runHub(process.argv.slice(2));
 }

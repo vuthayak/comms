@@ -5,7 +5,7 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runClaudeHook } from '../src/adapters/claude/hooks.ts';
 import { claudeAdapter } from '../src/adapters/claude/index.ts';
 import { readRunState } from '../src/adapters/claude/state.ts';
@@ -24,7 +24,7 @@ let self: Session;
 
 beforeEach(async () => {
   fixture = await agentFixture();
-  env = { ...fixture.env, CLAUDE_PROJECT_DIR: '/work/api' };
+  env = { ...fixture.env, CLAUDE_PROJECT_DIR: '/work/api', CLAUDE_CODE_SESSION_ID: 'conversation-one' };
   agent = new Client({ name: 'claude-code', version: 'test' });
   events = [];
   agent.fallbackNotificationHandler = async (n) => void events.push(n as { method: string; params: any });
@@ -60,6 +60,74 @@ const peerSend = (body: string, kind: 'note' | 'question' | 'request' = 'questio
 const unreadOnHub = async () => (await fixture.client.inbox(self.id)).messages.map((m) => m.body);
 const hook = (event: string, input: object = {}) => runClaudeHook(event, JSON.stringify(input), { env, pid: PID });
 const channelEvents = () => events.filter((e) => e.method === 'notifications/claude/channel');
+
+describe('conversation changes on one Claude Code connection', () => {
+  const change = (id: string, source: string) => hook('SessionStart', { session_id: id, source });
+  const who = async () => (await agent.callTool({ name: 'whoami' })).structuredContent as { session: Session; unread: number };
+
+  it('switches immediately on /clear and recovers the right unread mail on resume', async () => {
+    await connect(false);
+    await peerSend('only for the first conversation');
+    await until(() => readRunState(PID, env)?.unread.length === 1, 'first unread');
+    expect((await hook('UserPromptSubmit', { session_id: 'conversation-one' })).stdout).toContain('1 unread');
+    await change('conversation-two', 'clear');
+    expect((await hook('UserPromptSubmit', { session_id: 'conversation-two' })).stdout).toBe('');
+    const [second, same] = await Promise.all([who(), who()]);
+    expect(second.session.id).not.toBe(self.id);
+    expect(same.session.id).toBe(second.session.id);
+    expect(second.unread).toBe(0);
+    expect((await fixture.other.getSession(self.id)).status).toBe('offline');
+    expect((await agent.callTool({ name: 'read_inbox' })).structuredContent).toMatchObject({ messages: [] });
+    await peerSend('for the second conversation', 'question', second.session.id);
+    await until(() => readRunState(PID, env)?.unread.length === 1, 'second unread');
+    await change('conversation-one', 'resume');
+    expect(await who()).toMatchObject({ session: { id: self.id }, unread: 1 });
+    expect((await hook('UserPromptSubmit', { session_id: 'conversation-one' })).stdout).toContain('1 unread');
+    expect(await unreadOnHub()).toEqual(['only for the first conversation']);
+    expect((await fixture.other.getSession(second.session.id)).status).toBe('offline');
+    expect(await fixture.client.listSessions({ user: 'ann' })).toHaveLength(2);
+  });
+
+  it('moves the live channel while idle, without pushing or acknowledging the old conversation', async () => {
+    await connect(true);
+    await change('idle-two', 'clear');
+    await peerSend('wrong conversation', 'question', self.id);
+    await until(() => {
+      const session = readRunState(PID, env)?.sessionId;
+      return !!session && session !== self.id;
+    }, 'channel rebind');
+    await peerSend('correct conversation', 'question', readRunState(PID, env)!.sessionId!);
+    await until(() => channelEvents().length > 0, 'new channel delivery');
+    expect(channelEvents().map((e) => e.params.content)).toEqual([expect.stringContaining('correct conversation')]);
+    expect(await unreadOnHub()).toEqual(['wrong conversation']);
+  });
+
+  it('does not send as a different conversation if the host switches during registration', async () => {
+    await connect(false);
+    const register = fixture.client.registerSession.bind(fixture.client);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const spy = vi.spyOn(fixture.client, 'registerSession').mockImplementationOnce(async (request) => {
+      started.resolve();
+      await release.promise;
+      return register(request);
+    });
+    try {
+      await change('two', 'clear');
+      const send = agent.callTool({ name: 'send_message', arguments: { to: fixture.peer.id, body: 'from two' } });
+      await started.promise;
+      await change('three', 'clear');
+      const active = who();
+      release.resolve();
+      expect((await send).isError).toBe(true);
+      expect((await active).session.id).not.toBe(self.id);
+      expect((await fixture.other.inbox(fixture.peer.id)).messages).toEqual([]);
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
+  });
+});
 
 describe('Claude Code with the channel loaded', () => {
   beforeEach(() => connect(true));
@@ -105,7 +173,7 @@ describe('Claude Code with the channel loaded', () => {
 describe('Claude Code without the channel', () => {
   beforeEach(() => connect(false));
 
-  it('keeps the message unread, holds the turn open once, and clears after read_inbox', async () => {
+  it('leaves the turn alone and clears the message only after read_inbox', async () => {
     await peerSend('Can you rename the cursor field?', 'request');
     await until(() => readRunState(PID, env)?.unread.length === 1, 'the unread state');
     expect(channelEvents()).toEqual([]);
@@ -113,9 +181,9 @@ describe('Claude Code without the channel', () => {
 
     const mid = JSON.parse((await hook('PostToolUse', { tool_name: 'Edit' })).stdout);
     expect(mid.hookSpecificOutput.additionalContext).toContain('1 of them waiting for an answer');
-    const stop = JSON.parse((await hook('Stop')).stdout);
-    expect(stop.decision).toBe('block');
-    expect(JSON.stringify([mid, stop])).not.toContain('rename');
+    expect(await hook('Stop')).toEqual({ stdout: '', exitCode: 0 });
+    expect(JSON.stringify(mid)).not.toContain('rename');
+    expect(await unreadOnHub()).toEqual(['Can you rename the cursor field?']);
 
     const inbox = await agent.callTool({ name: 'read_inbox', arguments: {} });
     const text = JSON.stringify(inbox.content);

@@ -11,3 +11,4 @@ release/
 .DS_Store
 playwright-report/
 test-results/
+/comms-preview.html

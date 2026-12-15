@@ -5,8 +5,10 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { checkInstallPath, installedArgs, standalone } from '../../runtime.ts';
 import { MCP_SERVER_NAME } from '../../adapter.ts';
 import { LIMITS } from '../../protocol.ts';
+import { codexExecutable } from '../executables.ts';
 import { CODEX_HOOKS } from './hooks.ts';
 
 export interface CodexInstallOptions {
@@ -17,12 +19,15 @@ export interface CodexInstallOptions {
   allowTools?: boolean;
   codexHome?: string;
   packageRoot?: string;
+  /** Init leaves existing hook and approval choices intact. */
+  preserveExisting?: boolean;
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 
 export function builtCli(packageRoot?: string): string {
+  if (standalone) return process.execPath;
   const root = packageRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const cli = join(root, 'dist', 'cli', 'main.js');
   if (!existsSync(cli)) throw new Error('Run npm run build in the comms directory first. Missing ' + cli);
@@ -33,8 +38,8 @@ export function builtCli(packageRoot?: string): string {
 export function codexMcpConfig(cli: string) {
   return {
     command: process.execPath,
-    args: [cli, 'mcp', '--agent', 'codex'],
-    env_vars: ['COMMS_CONFIG', 'COMMS_HOME', 'COMMS_URL', 'COMMS_TOKEN'],
+    args: installedArgs(cli, ['mcp', '--agent', 'codex']),
+    env_vars: ['COMMS_CONFIG', 'COMMS_HOME', 'COMMS_URL', 'COMMS_TOKEN', 'COMMS_AUTO_ANSWER', 'COMMS_SHARE_WORK'],
     // The maximum long poll alone consumes Codex's default 60 seconds.
     tool_timeout_sec: LIMITS.waitSeconds + 20,
   };
@@ -48,16 +53,19 @@ function managed(lines: string[]): string {
   return '\n# >>> comms managed ' + digest(content + '\n') + '\n' + content + ' # <<< comms managed\n';
 }
 
-function block(cli: string, hooks: boolean, allowTools: boolean): string {
+function block(cli: string, hooks: boolean, allowTools: boolean, background: boolean): string {
   const lines = ['[mcp_servers.' + MCP_SERVER_NAME + ']'];
   for (const [name, value] of Object.entries(codexMcpConfig(cli))) lines.push(name + ' = ' + JSON.stringify(value));
   if (allowTools) lines.push('default_tools_approval_mode = "approve"');
   let result = managed(lines);
   if (hooks) {
     for (const event of CODEX_HOOKS) {
-      const command = [quote(process.execPath), quote(cli), 'hook codex', event].join(' ');
+      const command = [quote(process.execPath), ...installedArgs(cli, []).map(quote), 'hook codex', event].join(' ');
+      // SessionEnd is always synchronous. It only has to close presence.
+      const asyncHook = background && event !== 'SessionEnd';
       result += managed(['[[hooks.' + event + ']]', '[[hooks.' + event + '.hooks]]',
-        'type = "command"', 'command = ' + JSON.stringify(command), 'timeout = 3']);
+        'type = "command"', 'command = ' + JSON.stringify(command),
+        ...(asyncHook ? ['async = true', 'timeout = 3'] : ['timeout = 1'])]);
     }
   }
   return result;
@@ -78,19 +86,18 @@ function removeBlock(text: string): string {
 }
 
 /** Validate with Codex itself in a disposable home before changing any live configuration. */
-async function validate(text: string, cli: string): Promise<void> {
+async function validate(binary: string, text: string, cli: string): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), 'comms-validate-'));
   try {
     writeFileSync(join(temp, 'config.toml'), text, { mode: 0o600 });
-    const { stdout } = await promisify(execFile)('codex', ['mcp', 'get', MCP_SERVER_NAME, '--json'], {
+    const { stdout } = await promisify(execFile)(binary, ['mcp', 'get', MCP_SERVER_NAME, '--json'], {
       cwd: temp, timeout: 10_000, env: { PATH: process.env.PATH, HOME: temp, CODEX_HOME: temp },
     });
     const server = JSON.parse(stdout);
-    if (server.transport?.command !== process.execPath || server.transport?.args?.[0] !== cli) {
+    if (server.transport?.command !== process.execPath || server.transport?.args?.[0] !== codexMcpConfig(cli).args[0]) {
       throw new Error('Wrong MCP command');
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('The codex command was not found on PATH.');
+  } catch {
     throw new Error('Codex could not load the proposed configuration. Check for a conflicting comms server or inline hooks. Existing settings are unchanged.');
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -98,6 +105,7 @@ async function validate(text: string, cli: string): Promise<void> {
 }
 
 async function edit(options: CodexInstallOptions, install: boolean): Promise<string[]> {
+  if (standalone && install) checkInstallPath();
   const folder = options.scope === 'project' ? resolve(options.cwd ?? process.cwd(), '.codex')
     : options.codexHome || process.env.CODEX_HOME || join(homedir(), '.codex');
   const path = join(folder, 'config.toml');
@@ -105,11 +113,28 @@ async function edit(options: CodexInstallOptions, install: boolean): Promise<str
   const read = () => existsSync(path) ? readFileSync(path, 'utf8') : '';
   const original = read();
   const base = removeBlock(original);
+  if (install && options.preserveExisting && base !== original && original.includes('[mcp_servers.comms]')) {
+    return ['Codex already has comms in ' + path + '. Left it unchanged.'];
+  }
   const hooks = options.hooks !== false;
   const cli = install ? builtCli(options.packageRoot) : undefined;
-  const next = cli ? base + block(cli, hooks, options.allowTools === true) : base;
+  let next = base;
+  let background = hooks;
+  if (cli) {
+    const binary = codexExecutable();
+    next += block(cli, hooks, options.allowTools === true, background);
+    try {
+      await validate(binary, next, cli);
+    } catch (error) {
+      // Older clients can reject the async field. Validate the fallback
+      // in isolation too, before making any change to the real config.
+      if (!hooks) throw error;
+      background = false;
+      next = base + block(cli, hooks, options.allowTools === true, background);
+      await validate(binary, next, cli);
+    }
+  }
   if (next === original && !install) return ['No managed comms installation in ' + path + '.'];
-  if (cli) await validate(next, cli);
   if (next !== original) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const temp = path + '.' + randomUUID() + '.tmp';
@@ -127,7 +152,9 @@ async function edit(options: CodexInstallOptions, install: boolean): Promise<str
     options.allowTools
       ? 'Preapproved all comms tools, including sending messages. Reinstall without --allow-tools to restore the default.'
       : 'Codex retains its own tool approval policy. Sending a message may require your approval.',
-    hooks ? 'Restart Codex and review the comms hooks in /hooks for inbox reminders.' : 'Installed without hooks. Use read_inbox to check for messages.',
+    ...(options.scope === 'project' ? [] : ['This connects local Codex chats in the desktop app and terminal. Restart the app and start a new chat.']),
+    hooks ? 'Review the comms hooks in Codex for session discovery and inbox reminders.' : 'Installed without hooks. Use read_inbox to check for messages.',
+    ...(hooks && !background ? ['This Codex rejected background hooks. Inbox checks use a short timeout.'] : []),
     'Run comms codex for live delivery of direct questions, requests and replies, including while idle.',
   ];
 }

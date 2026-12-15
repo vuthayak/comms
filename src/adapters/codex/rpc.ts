@@ -13,8 +13,14 @@ export const defaultSocket = (env = process.env) => env.COMMS_CODEX_SOCKET ||
 export interface CodexThread {
   id: string;
   cwd: string;
+  modelProvider: string;
+  model: string | null;
   parentThreadId?: string | null;
+  ephemeral?: boolean;
+  forkedFromId?: string | null;
   source?: unknown;
+  threadSource?: string | null;
+  originator?: string | null;
   status: { type: string };
   canAcceptDirectInput?: boolean;
 }
@@ -33,6 +39,18 @@ interface Receipt {
 
 const outputName = 'comms_message';
 
+interface ForkEvents {
+  completed: (threadId: string, turn: CompletedTurn) => void;
+  denyRequest: (threadId: string) => boolean;
+  disconnected: (error: Error) => void;
+}
+
+export interface CompletedTurn {
+  id: string;
+  status: string;
+  items: { type: string; phase?: string | null; text?: string }[];
+}
+
 /** A second, local-only client on the server the TUI already uses. */
 export class CodexConnection {
   private readonly path: string;
@@ -41,10 +59,17 @@ export class CodexConnection {
   private readonly requests = new Map<number, Pending>();
   private sequence = 0;
   private stopped = false;
+  private readonly events?: ForkEvents;
 
-  constructor(path: string) {
+  constructor(path: string, events?: ForkEvents) {
     if (!isAbsolute(path) || path.includes('\0')) throw new Error('Provide an absolute Codex Unix socket path.');
     this.path = path;
+    this.events = events;
+  }
+
+  /** Fork notifications and experimental capabilities stay off the bridge socket. */
+  forFork(events: ForkEvents): CodexConnection {
+    return new CodexConnection(this.path, events);
   }
 
   private disconnect(socket: WebSocket, error: Error): void {
@@ -56,6 +81,10 @@ export class CodexConnection {
       entry.reject(error);
     }
     this.requests.clear();
+    if (this.events) {
+      this.stopped = true;
+      this.events.disconnected(error);
+    }
     socket.terminate();
   }
 
@@ -77,7 +106,14 @@ export class CodexConnection {
       } catch {
         return this.disconnect(socket, new Error('Invalid JSON from the Codex socket.'));
       }
-      // Other clients own approvals and interactive input. Never answer them.
+      if (reply?.method === 'turn/completed' && reply.id == null && reply.params?.turn) {
+        this.events?.completed(reply.params.threadId, reply.params.turn);
+      }
+      // Even with MCP off, a thread can inherit host-defined dynamic tools.
+      // Deny them only on our own copy. Never handle the live user's requests.
+      if (reply?.method && reply.id != null && this.events?.denyRequest(reply.params?.threadId)) {
+        socket.send(JSON.stringify({ id: reply.id, error: { code: -32601, message: 'Tools unavailable in this copy.' } }));
+      }
       if (!reply || reply.method || typeof reply.id !== 'number') return;
       const entry = this.requests.get(reply.id);
       if (!entry) return;
@@ -91,7 +127,10 @@ export class CodexConnection {
       socket.once('error', reject);
       socket.once('close', () => reject(new Error('Codex connection closed during startup.')));
     });
-    await this.send(socket, 'initialize', { clientInfo: { name: 'comms', title: 'Comms', version: VERSION } });
+    await this.send(socket, 'initialize', {
+      clientInfo: { name: 'comms', title: 'Comms', version: VERSION },
+      ...(this.events && { capabilities: { experimentalApi: true } }),
+    });
     socket.send(JSON.stringify({ method: 'initialized' }));
   }
 
@@ -134,7 +173,10 @@ export class CodexConnection {
 
   async thread(threadId: string): Promise<CodexThread | null> {
     const { thread } = await this.request<{ thread: CodexThread }>('thread/read', { threadId, includeTurns: false });
-    if (thread.id !== threadId || thread.parentThreadId || thread.canAcceptDirectInput === false ||
+    // Codex 0.177.4 confirms forkedFromId when creating a copy but can
+    // omit it on thread/read while the copy is still visible to discovery.
+    const copy = thread.ephemeral && (thread.forkedFromId || thread.threadSource === 'comms' || thread.originator === 'comms');
+    if (thread.id !== threadId || thread.parentThreadId || copy || thread.canAcceptDirectInput === false ||
       (typeof thread.source === 'object' && thread.source !== null && 'subAgent' in thread.source) ||
       !['idle', 'active'].includes(thread.status.type)) return null;
     return thread;

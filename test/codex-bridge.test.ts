@@ -2,9 +2,10 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
-import { renderPeerMessage } from '../src/adapter.ts';
+import { renderPeerMessage, type AdapterContext } from '../src/adapter.ts';
 import { runBridge } from '../src/adapters/codex/bridge.ts';
-import { codexKey } from '../src/adapters/codex/index.ts';
+import { codexForkRunner } from '../src/adapters/codex/fork.ts';
+import { codexAdapter, codexKey } from '../src/adapters/codex/index.ts';
 import { CodexConnection } from '../src/adapters/codex/rpc.ts';
 import { agentFixture } from './agent-fixture.ts';
 
@@ -33,6 +34,7 @@ async function setup() {
   const outputs: string[] = [];
   const confirmed = new Set<string>();
   const logs: string[] = [];
+  const fork = { network: false, provider: 'offline', mcp: 'disabled', mode: 'answer' };
   let bridge: Promise<void> | undefined;
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve));
 
@@ -46,14 +48,42 @@ async function setup() {
         case 'initialize': return reply({});
         case 'initialized': return;
         case 'thread/loaded/list':
-          return reply(params.cursor ? { data: ['root'], nextCursor: null } : { data: ['child', 'worker'], nextCursor: 'next' });
+          return reply(params.cursor ? { data: ['root'], nextCursor: null } : { data: ['child', 'worker', 'copy', 'source-only', 'origin-only'], nextCursor: 'next' });
         case 'thread/read':
           return reply({ thread: {
             id: params.threadId, status: { type: 'active' }, cwd: fixture.home,
+            model: 'parent-model', modelProvider: 'offline',
+            ...(params.threadId === 'copy' && { ephemeral: true, forkedFromId: 'root' }),
+            ...(params.threadId === 'source-only' && { ephemeral: true, forkedFromId: null, threadSource: 'comms' }),
+            ...(params.threadId === 'origin-only' && { ephemeral: true, forkedFromId: null, originator: 'comms' }),
             parentThreadId: params.threadId === 'child' ? 'root' : null,
             source: params.threadId === 'worker' ? { subAgent: 'review' } : 'cli',
           } });
+        case 'config/read': return reply({ config: { mcp_servers: { comms: {}, other: {} } } });
+        case 'thread/fork': return reply({
+          thread: { id: 'copy', ephemeral: true, forkedFromId: 'root', status: { type: 'idle' } },
+          model: 'parent-model', modelProvider: fork.provider,
+          sandbox: { type: 'readOnly', networkAccess: fork.network }, approvalPolicy: 'never',
+        });
+        case 'mcpServerStatus/list': return reply({ data: [{ runtimeStatus: fork.mcp }], nextCursor: null });
+        case 'turn/interrupt':
+        case 'thread/unsubscribe': return reply({});
         case 'turn/start':
+          if (params.threadId === 'copy') {
+            const completed = (threadId: string, text: string) => socket.send(JSON.stringify({
+              method: 'turn/completed', params: { threadId, turn: { id: 'turn-copy', status: 'completed', items: [
+                { type: 'agentMessage', text, phase: 'final_answer' }, { type: 'agentMessage', text: 'draft', phase: 'commentary' },
+              ] } },
+            }));
+            completed('root', 'unrelated user data');
+            if (fork.mode === 'answer') completed('copy', 'answer');
+            if (fork.mode === 'tool') {
+              for (const [id, threadId] of [[9010, 'root'], [9011, 'copy']]) {
+                socket.send(JSON.stringify({ method: 'item/tool/call', id, params: { threadId } }));
+              }
+            }
+            return reply({ turn: { id: 'turn-copy' } });
+          }
           outputs.push(params.toolOutput.output);
           socket.send(JSON.stringify({ method: 'mcpServer/elicitation/request', id: 9000, params: { message: 'approve?' } }));
           return reply({ turn: { id: 'turn-' + outputs.length } });
@@ -69,7 +99,7 @@ async function setup() {
   });
 
   return {
-    ...fixture, connection, calls, confirmed, outputs, logs, abort, sockets,
+    ...fixture, connection, calls, confirmed, outputs, logs, abort, sockets, fork, path,
     start(threadId?: string) {
       bridge = runBridge({ client: fixture.client, connection, threadId, signal: abort.signal, log: (line) => logs.push(line) });
       return bridge;
@@ -87,8 +117,13 @@ async function setup() {
 }
 
 let f: Awaited<ReturnType<typeof setup>>;
-beforeEach(async () => { f = await setup(); });
-afterEach(async () => { await f.close(); });
+beforeEach(async () => {
+  f = await setup();
+  vi.stubEnv('COMMS_HOME', f.env.COMMS_HOME);
+  vi.stubEnv('COMMS_CONFIG', undefined);
+  vi.stubEnv('COMMS_AUTO_ANSWER', undefined);
+});
+afterEach(async () => { vi.unstubAllEnvs(); await f.close(); });
 
 it.skipIf(process.platform === 'win32')('batches directed backlog and confirms independent receipts without touching other threads or approvals', async () => {
   const { client, other, peer, calls, outputs, confirmed } = f;
@@ -143,4 +178,116 @@ it.skipIf(process.platform === 'win32')('can recover from a dropped socket and l
   f.abort.abort();
   await bridge;
   expect((await f.client.inbox(session!.id)).messages[0]?.body).toBe('still waiting');
+});
+
+function runCopy(signal = f.abort.signal) {
+  return codexForkRunner(f.connection, 'root').answer({ prompt: 'private question', cwd: f.home, signal });
+}
+
+it('uses an isolated copy, ignores unrelated events and takes only its final answer', async () => {
+  await expect(runCopy()).resolves.toEqual({ text: 'answer' });
+  const params = (type: string) => f.calls.find((c) => c.method === type)?.params;
+  expect(params('thread/fork')).toMatchObject({
+    threadId: 'root', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
+    model: 'parent-model', modelProvider: 'offline',
+    config: { 'features.hooks': false, 'features.shell_tool': false, web_search: 'disabled',
+      'mcp_servers.comms.enabled': false, 'mcp_servers.other.enabled': false },
+  });
+  expect(params('turn/start')).toMatchObject({ threadId: 'copy', environments: [],
+    approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
+  expect(params('thread/unsubscribe')).toEqual({ threadId: 'copy' });
+  expect(params('turn/interrupt')).toBeUndefined();
+});
+
+it.each([{ network: true }, { provider: 'different' }, { mcp: 'running' }])('fails closed before sending the question if isolation changes (%j)', async (overrides) => {
+  Object.assign(f.fork, overrides);
+  await expect(runCopy()).rejects.toThrow();
+  expect(f.calls.some((c) => c.method === 'turn/start')).toBe(false);
+  expect(f.calls.find((c) => c.method === 'thread/unsubscribe')?.params.threadId).toBe('copy');
+});
+
+it('denies a dynamic tool request on the copy without handling parent requests', async () => {
+  f.fork.mode = 'tool';
+  await expect(runCopy()).rejects.toThrow('tool');
+  expect(f.calls.find((c) => c.id === 9011)).toMatchObject({ error: { code: -32601 } });
+  expect(f.calls.find((c) => c.id === 9010)).toBeUndefined();
+  expect(f.calls.find((c) => c.method === 'turn/interrupt')?.params).toEqual({ threadId: 'copy', turnId: 'turn-copy' });
+});
+
+it('interrupts only the copied turn on cancellation and releases the subscription', async () => {
+  f.fork.mode = 'hang';
+  const pending = runCopy();
+  await vi.waitFor(() => expect(f.calls.some((c) => c.method === 'turn/start')).toBe(true));
+  f.abort.abort();
+  await expect(pending).rejects.toThrow();
+  expect(f.calls.find((c) => c.method === 'turn/interrupt')?.params).toEqual({ threadId: 'copy', turnId: 'turn-copy' });
+  expect(f.calls.find((c) => c.method === 'thread/unsubscribe')?.params.threadId).toBe('copy');
+});
+
+it('never batches an automatic question into the parent, even with other requests on either side', async () => {
+  const { client, other, peer, outputs } = f;
+  const session = await client.registerSession({ key: codexKey('root'), agent: 'codex' });
+  await client.setPolicy({ receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: true, from: ['jay'] } });
+  const send = (body: string, kind: 'question' | 'request') => other.send({ from: peer.id, to: session.id, kind, body });
+  await send('first request', 'request');
+  const q = await send('private question', 'question');
+  await send('last request', 'request');
+  const bridge = f.start();
+  await vi.waitFor(async () => expect((await other.inbox(peer.id)).messages[0]?.replyTo).toBe(q.message.id), { timeout: 3000 });
+  expect(outputs).toHaveLength(1);
+  expect(outputs[0]).toContain('first request');
+  expect(outputs[0]).toContain('last request');
+  expect(outputs[0]).not.toContain('private question');
+  expect((await client.listSessions({ user: 'ann' }))).toHaveLength(1);
+  f.abort.abort();
+  await bridge;
+});
+
+async function eligible() {
+  const { client, other, peer } = f;
+  const session = await client.registerSession({ key: codexKey('root'), agent: 'codex' });
+  await client.setPolicy({ receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: true, from: ['jay'] } });
+  await other.send({ from: peer.id, to: session.id, body: 'can you answer?', kind: 'question' });
+  const [message] = (await client.inbox(session.id)).messages;
+  expect(message!.autoAnswer).toBe(true);
+  const context: AdapterContext = { client, session, log: (line) => f.logs.push(line), mcp: {} as AdapterContext['mcp'] };
+  return { message: message!, context, adapter: codexAdapter({ threadId: 'root', socket: f.path }) };
+}
+
+it('keeps ordinary live delivery for a locally opted-out question on a bound MCP server', async () => {
+  const { context, message, adapter } = await eligible();
+  vi.stubEnv('COMMS_AUTO_ANSWER', '0');
+  f.confirmed.add('turn-1');
+  try {
+    expect(await adapter.deliver!(message, context)).toBe('shown');
+    expect(f.outputs).toEqual([renderPeerMessage(message)]);
+    expect(f.calls.some((call) => call.method === 'thread/fork')).toBe(false);
+  } finally {
+    await adapter.stop!();
+  }
+});
+
+it('keeps ordinary live delivery with a local opt-out in the bridge batch path', async () => {
+  const { message } = await eligible();
+  vi.stubEnv('COMMS_AUTO_ANSWER', 'off');
+  const bridge = f.start();
+  await vi.waitFor(() => expect(f.outputs).toEqual([renderPeerMessage(message)]));
+  expect(f.calls.some((call) => call.method === 'thread/fork')).toBe(false);
+  f.abort.abort();
+  await bridge;
+});
+
+it('leaves a failed question unread without repeating the run after a replay', async () => {
+  const { context, message, adapter } = await eligible();
+  f.fork.network = true;
+  try {
+    expect(await adapter.deliver!(message, context)).toBe('none');
+    await vi.waitFor(() => expect(f.logs.join(' ')).toContain('isolation'));
+    expect(await adapter.deliver!(message, context)).toBe('none');
+    expect(f.calls.filter((call) => call.method === 'thread/fork')).toHaveLength(1);
+    expect(f.outputs).toEqual([]);
+    expect((await f.client.inbox(context.session.id)).messages[0]?.id).toBe(message.id);
+  } finally {
+    await adapter.stop!();
+  }
 });
