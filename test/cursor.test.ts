@@ -65,7 +65,8 @@ it('isolates concurrent Cursor chats, routing and permissions across switches an
   try {
     app = await connect();
     const { tools } = await app.listTools();
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(13);
+    expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(['comms_task', 'comms_task_status', 'comms_cancel_task']));
     for (const tool of tools) expect('MCP:' + tool.name).toMatch(new RegExp(CURSOR_MATCHER));
     const forged = argsFor(b, 'whoami').chat;
     for (const args of [{}, { chat: 'bogus' }]) {
@@ -84,10 +85,12 @@ it('isolates concurrent Cursor chats, routing and permissions across switches an
     await client.setSessionPolicy(one.id, { receiveRequestsFrom: [] });
     const routed = await other.tell({ from: peer.id, person: 'ann', kind: 'question', body: 'Are login redirects fixed?' });
     expect(routed.tell.to?.id).toBe(one.id);
+    const proposal = { from: peer.id, kind: 'review' as const, title: 'Check deployment',
+      body: 'Review deployment changes', requestId: 'deployment_review' };
+    await expect(other.createTask({ ...proposal, session: one.id })).rejects.toMatchObject({ status: 403 });
+    expect((await other.createTask({ ...proposal, session: two.id })).task.status).toBe('proposed');
     expect((await call(b, 'whoami')).unread).toBe(0);
-    const request = { from: peer.id, kind: 'request' as const, body: 'Check the deployment' };
-    await expect(other.send({ ...request, to: one.id })).rejects.toMatchObject({ status: 403 });
-    const { message } = await other.send({ ...request, to: two.id });
+    const { message } = await other.send({ from: peer.id, kind: 'question', body: 'Did the deployment finish?', to: two.id });
     expect((await call(b, 'read_inbox')).messages).toMatchObject([{ id: message.id }]);
     expect((await call(a, 'whoami')).unread).toBe(1);
     await call(a, 'read_thread', { messageId: message.id }, true);
@@ -95,10 +98,17 @@ it('isolates concurrent Cursor chats, routing and permissions across switches an
     const tell = (await call(b, 'tell', { person: 'jay', message: 'Deployment checked' })).tell as Tell;
     expect(tell.from.id).toBe(two.id);
     await call(a, 'tell_status', { tellId: tell.id }, true);
+    const work = { person: 'jay', kind: 'review', title: 'Deployment review', body: 'Review the deployment worker.' };
+    await call(b, 'task', { ...work, body: forged }, true);
+    const { id: taskId } = (await call(b, 'task', work)).task as { id: string };
+    await call(a, 'task_status', { taskId }, true);
+    await call(a, 'cancel_task', { taskId }, true);
     await app.close();
     app = await connect();
     expect((await call(a, 'read_inbox', { unread: false })).messages).toMatchObject([{ id: routed.tell.messageId }]);
     expect((await call(b, 'tell_status', { tellId: tell.id })).tell).toMatchObject({ id: tell.id });
+    expect((await call(b, 'task_status', { taskId })).task).toMatchObject({ id: taskId, status: 'proposed' });
+    expect((await call(b, 'cancel_task', { taskId })).task).toMatchObject({ id: taskId, status: 'cancelled' });
     expect((await call(b, 'read_inbox', { unread: false })).messages).toMatchObject([{ id: message.id }]);
     expect((await client.getSessionPolicy(one.id)).overrides).toEqual({ receiveRequestsFrom: [] });
     expect(await client.listSessions({ user: 'ann' })).toHaveLength(2);

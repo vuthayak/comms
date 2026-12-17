@@ -1,6 +1,6 @@
 {
   "name": "comms",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A self-hosted hub that lets coding-agent sessions see and message each other.",
   "private": true,
   "repository": {
@@ -26,6 +26,7 @@
     "docs/development.md",
     "docs/overview.png",
     "docs/service.md",
+    "docs/tasks.md",
     "dist/ui/dashboard.css",
     "dist/ui/mark.svg",
     "dist/ui/dm-sans.woff2",
@@ -65,6 +66,7 @@
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
     "lucide": "^1.91.0",
+    "motion": "12.43.0",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

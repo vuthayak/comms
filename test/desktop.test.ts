@@ -48,6 +48,7 @@ describe('loopback desktop controls', () => {
     ];
     for (const header of invalid) {
       expect((await post({type:'status'}, '', header)).status).toBe(403);
+      expect((await post({type:'enableTasks'}, '', header)).status).toBe(403);
     }
     const status = await new Promise<number | undefined>((resolve, reject) => {
       request(url, {headers:{host:'other.invalid'}}, response => {
@@ -77,8 +78,12 @@ describe('loopback desktop controls', () => {
       {type:'integration', agent:'unknown', install:true},
       {type:'integration', agent:'cursor', install:true, args:['--allow-tools']},
       {type:'exec', command:'version'},
+      {type:'runTask',id:'k_1',from:'s_fake',files:['../secret']},
+      {type:'propose',from:'s_another',kind:'review',title:'Review',body:'Look',person:'ann',requestId:'request_1'},
       {type:'tell', person:'sam', body:'bad', from:'s_another'},
       {type:'tell', person:'sam', body:'bad', kind:'reply'},
+      {type:'answerDecision', id:'m_test', body:'yes'},
+      {type:'answerDecision', id:'m_test', body:'yes', proof:'0'.repeat(64), to:'another'},
       {type:'assign', id:'../other', session:'s_a'},
     ]) expect((await post(malformed, initial.revision)).status).toBe(400);
     expect((await post({type:'join',link:'x'.repeat(130000)},initial.revision)).status).toBe(413);
@@ -131,6 +136,9 @@ describe('loopback desktop controls', () => {
       const action = { type: 'tell', person: 'Jay', body, requestId: 'desk-test' };
       const { tell } = await (await post(action, revision)).json();
       expect(tell.to.id).toBe(peer.id);
+      const { overview } = await (await post({ type: 'overview' }, revision)).json();
+      expect(overview.recent).toEqual([tell]);
+      expect(JSON.stringify(overview)).not.toContain('葉');
       expect((await client.inbox(peer.id)).messages[0]?.body).toBe(body);
       saveConfig({ url: hub.url, token: jay.token }, process.env, 'different');
       for (const stale of [action, { type: 'routing' }]) {

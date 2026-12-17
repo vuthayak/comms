@@ -5,7 +5,8 @@
  *   user add <name> [--display "Full Name"] [--owner]
  *   user role <name> owner|member
  *   user list
- *   user token <name>      issue a new token; the old one stops working
+ *   user token <name>      issue a new token; the old one and their owner key stop working
+ *   user clear-owner-key <name>   for a lost or leaked owner key; they claim a new one
  *   user remove <name>
  *
  * The user commands work on the database directly, so they need access to the
@@ -25,6 +26,7 @@ const USAGE = `Usage:
   comms hub user role <name> owner|member [--data <dir>]
   comms hub user list [--data <dir>]
   comms hub user token <name> [--data <dir>]
+  comms hub user clear-owner-key <name> [--data <dir>]
   comms hub user remove <name> [--data <dir>]`;
 
 export interface HubIo {
@@ -144,7 +146,7 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
         io.out(`${name} is now ${extra === 'owner' ? 'an owner: they can invite people and change hub settings' : 'a member'}.`);
         return 0;
       }
-      if (!name || !['add', 'token', 'remove'].includes(sub ?? '')) {
+      if (!name || !['add', 'token', 'clear-owner-key', 'remove'].includes(sub ?? '')) {
         io.err(USAGE);
         return 2;
       }
@@ -165,6 +167,7 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
         return 0;
       }
       if (sub === 'token') {
+        const hadOwnerKey = store.hasOwnerKey(name);
         const token = store.rotateToken(name);
         if (!token) {
           io.err(`no user "${name}"`);
@@ -172,6 +175,18 @@ export async function runHub(argv: string[], io: HubIo = stdio): Promise<number>
         }
         io.out(`new token for ${name}, shown only now. The old one no longer works.`);
         io.out(token);
+        if (hadOwnerKey) io.err(`${name}'s owner key was cleared too: they turn tasks on again in the comms manager to approve tasks.`);
+        return 0;
+      }
+      if (sub === 'clear-owner-key') {
+        if (!store.getUser(name)) {
+          io.err(`no user "${name}"`);
+          return 1;
+        }
+        const cleared = store.clearOwnerKey(name);
+        io.out(cleared
+          ? `cleared ${name}'s owner key. Nobody can approve or run their tasks until they claim a new one in the comms manager.`
+          : `${name} has no owner key.`);
         return 0;
       }
       if (!store.revokeUser(name)) {

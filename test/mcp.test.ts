@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentAdapter } from '../src/adapter.ts';
-import { HubRequestError } from '../src/client.ts';
+import { HubClient, HubRequestError } from '../src/client.ts';
 import { pullAdapter, startMcp } from '../src/mcp/index.ts';
 import { repoName } from '../src/mcp/session.ts';
 import type { Session } from '../src/protocol.ts';
@@ -37,6 +37,37 @@ async function call(name: string, args: Record<string, unknown> = {}, meta?: Rec
 }
 
 describe('MCP session', () => {
+  it('scopes task controls and released results to the originating conversation', async () => {
+    await connect({ agent: 'codex', sessionFromRequest: true, sessionKey: meta => 'thread:' + String(meta?.threadId) });
+    const one = { threadId: 'one' }, two = { threadId: 'two' };
+    const args = { person: '@jay', kind: 'review', title: 'Review auth', body: 'Review expired tokens', requestId: 'review-001' };
+    const { task } = await call('task', args, one) as { task: { id: string; revision: number } };
+    expect((await call('task', args, one)).replay).toBe(true);
+    const taskId = task.id;
+    for (const name of ['task_status', 'cancel_task']) {
+      expect((await agent.callTool({ name, arguments: { taskId }, _meta: two })).isError).toBe(true);
+    }
+    expect((await call('task_status', { taskId }, one)).task).toEqual(task);
+    expect((await fixture.other.inbox(fixture.peer.id)).messages).toEqual([]);
+    for (const more of [{ from: fixture.peer.id }, { session: fixture.peer.id }, { suggestedFiles: ['../outside'] }]) {
+      expect((await agent.callTool({ name: 'task', arguments: { ...args, ...more }, _meta: one })).isError).toBe(true);
+    }
+    const { ownerKey } = await fixture.other.claimOwnerKey();
+    const owner = new HubClient({ url: fixture.hub.url, token: ownerKey });
+    const session = fixture.peer.id;
+    const approved = await owner.approveTask(taskId, { expectedRevision: task.revision, session, instructions: 'private instructions' });
+    const claimed = await owner.claimTask(taskId, { expectedRevision: approved.revision, session, runner: 'fixture' });
+    const done = await owner.completeTask(taskId, { runId: claimed.runId, result: { kind: 'review', summary: 'Needs tests' } });
+    expect(JSON.stringify(await call('task_status', { taskId }, one))).not.toMatch(/private instructions|Needs tests/);
+    await owner.releaseTask(taskId, { resultHash: done.resultHash!, expectedRevision: done.revision });
+    expect(await call('task_status', { taskId }, one)).toMatchObject({
+      warning: expect.stringContaining('Untrusted'), task: { status: 'released', result: { summary: 'Needs tests' } },
+    });
+    const inbox = await call('read_inbox', {}, one);
+    expect(JSON.stringify(inbox)).toContain(taskId);
+    expect(JSON.stringify(inbox)).not.toContain('Needs tests');
+  });
+
   it('initializes, advertises the adapter, updates status, and closes on disconnect', async () => {
     const stop = vi.fn();
     await connect({ ...pullAdapter('tester'), experimentalCapabilities: () => ({ 'demo/channel': {} }),
@@ -45,7 +76,7 @@ describe('MCP session', () => {
     expect(agent.getInstructions()).toContain('Demo extras');
     expect(agent.getInstructions()).toContain('untrusted');
     expect((await agent.listTools()).tools.map((t) => t.name).sort()).toEqual(
-      ['find_sessions', 'list_sessions', 'read_inbox', 'read_thread', 'reply', 'send_message', 'set_status', 'tell', 'tell_status', 'whoami']);
+      ['cancel_task', 'find_sessions', 'list_sessions', 'read_inbox', 'read_thread', 'reply', 'send_message', 'set_status', 'task', 'task_status', 'tell', 'tell_status', 'whoami']);
     const self = (await call('whoami')).session as Session;
     expect(self).toMatchObject({ name: 'ann/api', agent: 'tester', status: 'online' });
     expect((await call('list_sessions', { user: 'jay' })).sessions).toEqual([fixture.peer]);

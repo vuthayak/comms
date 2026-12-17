@@ -8,6 +8,9 @@ import { changeRouting, routingData } from '../routing-controls.ts';
 import { human, type CliIo } from './client.ts';
 import type { Action, BackgroundStatus, DesktopState, Overview, ResponseData } from './desktop-protocol.ts';
 import type { CreateInviteResponse } from '../protocol.ts';
+import { Decisions } from '../decisions.ts';
+import { TaskManager } from '../tasks/manager.ts';
+import { ownRequest, requestTask } from '../tasks/proposal.ts';
 
 export type Dispatcher = (argv: string[], io: CliIo) => Promise<number>;
 type Invoke = (args: string[], input?: string) => Promise<string[]>;
@@ -30,16 +33,24 @@ async function run(runCli: Dispatcher, args: string[], input = '') {
   return output;
 }
 
-// A visible overview only needs these two reads. Avoid re-running device
-// diagnostics or spawning a hosted-hub status process on every refresh.
+// Read only the sender's recent receipts. No inbox, message bodies, or
+// other people's traffic is part of the session map.
 async function overview(client: HubClient): Promise<Overview> {
-  const [{ policy, overrides }, sessions] = await Promise.all([client.getPolicies(), client.listSessions()]);
-  return { policy, overrides, sessions };
+  const [{ policy, overrides }, sessions, recent] = await Promise.all([
+    client.getPolicies(), client.listSessions(), client.tells(10).catch(() => undefined),
+  ]);
+  return { policy, overrides, sessions, recent };
 }
 
 async function backgroundStatus(): Promise<BackgroundStatus> {
-  const { running, state, checkedAt, retryAt, workspace, login, pending, since } = await serviceStatus();
-  return { running, state, checkedAt, retryAt, workspace, login, pending, since };
+  const { running, state, checkedAt, retryAt, workspace, login, pending, tasks, since } = await serviceStatus();
+  return { running, state, checkedAt, retryAt, workspace, login, pending, tasks, since };
+}
+
+let activeTasks: { revision: string; manager: TaskManager } | undefined;
+export function closeDesktopTasks() {
+  activeTasks?.manager.close();
+  activeTasks = undefined;
 }
 
 async function snapshot(cli: Invoke): Promise<DesktopState> {
@@ -98,6 +109,7 @@ async function snapshot(cli: Invoke): Promise<DesktopState> {
 /** Only typed desktop actions can reach CLI commands. No shell or arbitrary command input. */
 export async function desktopRequest(dispatch: Dispatcher, action: Action, expected: string): Promise<ResponseData> {
   const cli: Invoke = (args, input) => run(dispatch, args, input);
+  if (activeTasks && activeTasks.revision !== revision()) closeDesktopTasks();
   if (action.type === 'status') return { state: await snapshot(cli) };
   if (action.type === 'service') return { service: await backgroundStatus(), revision: revision() };
   if (revision() !== expected) throw new Error('Settings changed since you opened this page. Refresh and try again.');
@@ -105,12 +117,17 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
     throw new Error('The environment overrides workspace selection. Run comms desktop without COMMS_URL or COMMS_TOKEN.');
   }
   const config = loadConfig();
-  if (config && ['overview', 'routing', 'tell', 'fallback', 'assign', 'dismiss', 'policy', 'sessionPolicy', 'invite', 'revoke', 'share'].includes(action.type)) {
+  async function checkConnection() {
+    if (!config) throw new Error('Choose a workspace first.');
+    if (expected !== revision()) throw new Error('Your login changed. Refresh the page to continue.');
     const local = await localStatusFor(config.url);
     if (local && !hostedAvailable(local, config.url)) {
       throw new Error('Your local hub is stopped. Start it in Hub settings to reconnect.');
     }
     if (expected !== revision()) throw new Error('Your login changed. Refresh the page to continue.');
+  }
+  if (config && ['overview', 'routing', 'tell', 'fallback', 'assign', 'dismiss', 'policy', 'sessionPolicy', 'invite', 'revoke', 'share', 'propose'].includes(action.type)) {
+    await checkConnection();
   }
   function client() {
     if (!config) throw new Error('Choose a workspace first.');
@@ -118,6 +135,41 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
   }
   let invite: CreateInviteResponse | undefined;
   switch (action.type) {
+    case 'decisions': case 'answerDecision': {
+      if (!config) throw new Error('Choose a workspace first.');
+      const desk = new Decisions(config, checkConnection);
+      if (action.type === 'decisions') return { decisions: await desk.list() };
+      await desk.answer(action.id, action.proof, action.body);
+      return { changed: true };
+    }
+    case 'tasks': case 'enableTasks': case 'runTask': case 'declineTask': case 'laterTask':
+    case 'releaseTask': case 'cancelTask': case 'revokeTaskGrant': {
+      // People can inspect and withdraw local consent even during an outage.
+      if (action.type === 'tasks' && action.localOnly) return { grants: activeTasks?.manager.permissions() ?? [] };
+      if (action.type === 'revokeTaskGrant') {
+        await activeTasks?.manager.act(action);
+        return { changed: true };
+      }
+      if (!config) throw new Error('Choose a workspace first.');
+      await checkConnection();
+      if (activeTasks?.revision !== expected) {
+        closeDesktopTasks();
+        activeTasks = { revision: expected, manager: new TaskManager(config, checkConnection) };
+      }
+      const { manager } = activeTasks;
+      if (action.type === 'tasks') return { tasks: await manager.board() };
+      await manager.act(action);
+      refreshService();
+      return { changed: true };
+    }
+    case 'propose': {
+      const { type, ...request } = action;
+      const hub = client();
+      const sender = await human(hub);
+      await checkConnection();
+      const { task } = await hub.createTask({ ...request, from: sender.id });
+      return { task };
+    }
     case 'login':
       setLogin(action.enabled);
       break;
@@ -148,6 +200,10 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
       const { person, body, kind, requestId } = action;
       const sender = await human(hub);
       if (expected !== revision()) throw new Error('Your login changed. Refresh the page to continue.');
+      if (kind === 'request' && !await ownRequest(hub, sender.user, { person })) {
+        const { task } = await hub.createTask(requestTask(sender.id, { person }, body, requestId));
+        return { task };
+      }
       const { tell } = await hub.tell({ from: sender.id, person, body, kind, requestId });
       return { tell };
     }
@@ -180,7 +236,7 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
       await client().setPolicy(action.policy, action.expected);
       break;
     case 'sessionPolicy':
-      await client().setSessionPolicy(action.id, action.overrides, action.expected);
+      await client().setSessionPolicy(action.id, action.overrides, action.expected, action.expectedDefaults);
       break;
     case 'invite':
       invite = await client().invite({name: action.name, expiresInSeconds: action.expiresInSeconds});
@@ -204,6 +260,7 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
       break;
     }
   }
+  if (expected !== revision()) closeDesktopTasks();
   if (['create', 'join', 'switch', 'start', 'stop'].includes(action.type)) refreshService();
   return { state: await snapshot(cli), ...(invite && { invite }) };
 }

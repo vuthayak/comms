@@ -38,7 +38,6 @@ async function watch(
   let processed = 0;
   try {
     await followInbox(context, signal, async (message) => {
-      if (!wakesCodex(message)) return;
       // A batch can span an automatic question. Handle it by its own SSE
       // event even if later messages have already been submitted to Codex.
       // followInbox rejects replayed sequence numbers across reconnects.
@@ -46,7 +45,7 @@ async function watch(
         void answerQuestion(message, context, connection, threadId, checking);
         return;
       }
-      if (message.seq <= processed) return;
+      if (!wakesCodex(message) || message.seq <= processed) return;
       try {
         // Coalesce a burst, and check that a simultaneous read_inbox hasn't
         // picked it up already. Only individual, directed messages can wake.

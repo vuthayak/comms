@@ -3,12 +3,12 @@ import { build } from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { browserLicenses } from '../src/hub/dashboard-build.ts';
 const require = createRequire(import.meta.url);
 const file = path => readFileSync(new URL('../ui/' + path, import.meta.url), 'utf8');
 const mark = 'data:image/svg+xml;base64,' + Buffer.from(file('mark.svg')).toString('base64');
 const font = readFileSync(require.resolve('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2'));
-const licenses = ['@fontsource-variable/dm-sans', 'lucide']
-  .map(name => readFileSync(require.resolve(name + '/LICENSE'), 'utf8')).join('\n\n');
+const licenses = browserLicenses();
 const css = (file('dashboard.css') + file('desktop.css')).replace('/dm-sans.woff2', 'data:font/woff2;base64,' + font.toString('base64'));
 const result = await build({ entryPoints: ['ui/preview.ts'], bundle: true, write: false, target: 'es2022', minify: true });
 const js = result.outputFiles[0].text.replaceAll('/mark.svg', mark).replace(/<\/script/ig, '<\\/script');

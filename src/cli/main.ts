@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { HubClient, HubRequestError } from '../client.ts';
-import { requireConfig } from '../config.ts';
+import { loginFingerprint, requireConfig } from '../config.ts';
 import { AgentSchema, LabelSchema, RegisterSessionRequestSchema } from '../protocol.ts';
 import { standalone } from '../runtime.ts';
 import { VERSION } from '../version.ts';
@@ -40,18 +40,26 @@ Workspaces (one per hub; the active one is what new agent sessions use):
   comms login [--url <hub>] (--token-stdin | --token <token>) [--workspace <name>]
   comms whoami
   comms policy [--session <user/label or id>] [--receive-from <list>] [--requests-from <list>]
-               [--auto-answer on|off] [--auto-answer-from <list>]
+               [--auto-answer on|off] [--auto-answer-from <list>] [--auto-answer-routed on|off]
                Lists accept handles separated by commas, '*' or '[]' for nobody.
                To answer your own sessions, list your handle explicitly.
   comms policy --session <user/label or id> --reset    Use account defaults again
   comms ls [--user <handle>] [--all]
   comms find [words] [--file <path>] [--repo <repo>]   Who is working on something
-  comms tell <person> <body> [--kind note|question|request] [--request-id <key>]
+  comms tell <person> <body> [--kind note|question|decision|request] [--request-id <key>]
                                             Name or @handle, one session or a private queue
-  comms tells [<tell-id> | --limit <n>]     See delivery status
+  comms tells [<tell-id> | --limit <n>]     See delivery status and a question or decision reply
+  comms decide [<message-id>]               Personally answer a decision in your terminal
   comms pending [assign <tell-id> <session> | dismiss <tell-id>]
   comms routing [--default <session> | --clear]
-  comms send <to> <body> [--kind note|question|request] [--idempotency-key <key>]
+  comms review [<task-id>]                  Review a proposal or a draft in your terminal
+  comms task <person|user/session> <objective> [--kind review|tests|patch]
+             [--title <title>] [--files <suggestions>] [--request-id <key>] [--stdin]
+  comms tasks [<task-id> | --limit <n>]      See proposals and released results
+  comms tasks cancel <task-id>               Withdraw a proposal
+  Requests to a teammate create a patch proposal. Use task to choose the kind.
+  Requests between your own sessions stay in their inboxes.
+  comms send <to> <body> [--kind note|question|decision|request] [--idempotency-key <key>]
   comms send --reply-to <message-id> <body>
   comms reply <message-id> <body>
   comms inbox [--wait [seconds]] [--peek] [--all] [--after <seq>] [--limit <n>]
@@ -138,14 +146,16 @@ async function mcp(args: string[], io: CliIo): Promise<void> {
   if (values.socket && !values.thread) throw new UsageError('Use --socket with --thread <id>.');
   const config = requireConfig();
   const client = new HubClient(config);
+  const decisionLogin = process.platform === 'darwin' && !process.env.COMMS_FORK && !process.env.COMMS_URL && !process.env.COMMS_TOKEN
+    ? loginFingerprint(config) : undefined;
   const { runMcp, pullAdapter } = await import('../mcp/index.ts');
   if (agent === 'cursor') {
     const { cursorAdapter } = await import('../adapters/cursor/index.ts');
-    return runMcp({ adapter: cursorAdapter(config), client, label: values.label, log: io.err });
+    return runMcp({ decisionLogin, adapter: cursorAdapter(config), client, label: values.label, log: io.err });
   }
   if (agent === 'claude-desktop') {
     const { claudeDesktopAdapter } = await import('../adapters/claude-desktop.ts');
-    return runMcp({ adapter: claudeDesktopAdapter(config), client, label: values.label, log: io.err });
+    return runMcp({ decisionLogin, adapter: claudeDesktopAdapter(config), client, label: values.label, log: io.err });
   }
   const adapter = agent === 'codex'
     ? (await import('../adapters/codex/index.ts')).codexAdapter({ threadId: values.thread, socket: values.socket })
@@ -153,7 +163,7 @@ async function mcp(args: string[], io: CliIo): Promise<void> {
       ? (await import('../adapters/claude/index.ts')).claudeAdapter()
       : pullAdapter(agent, values.key);
   const externalWork = agent === 'codex' && !values.thread && process.env.COMMS_CODEX_BRIDGE === '1';
-  await runMcp({ adapter, client, label: values.label, log: io.err, externalWork });
+  await runMcp({ decisionLogin, adapter, client, label: values.label, log: io.err, externalWork });
 }
 
 export async function runCli(argv: string[], io: CliIo = stdio): Promise<number> {
@@ -171,6 +181,14 @@ export async function runCli(argv: string[], io: CliIo = stdio): Promise<number>
     if ((!command && !standalone) || ['--help', '-h', 'help'].includes(command ?? '') || ['-h', '--help'].includes(args[0] ?? '')) {
       io.out(USAGE);
       return 0;
+    }
+    if (command === 'decide') {
+      if (io !== stdio) throw new UsageError('Run comms decide in your own interactive terminal.');
+      return await (await import('./decide.ts')).decide(args);
+    }
+    if (command === 'review') {
+      if (io !== stdio) throw new UsageError('Run comms review in your own interactive terminal.');
+      return await (await import('./review.ts')).review(args);
     }
     if (command === 'service' || command === 'open' || !command) {
       return await (await import('./service.ts')).service(command === 'service' ? args : ['open', ...args], io, runCli);
@@ -252,7 +270,9 @@ export async function runCli(argv: string[], io: CliIo = stdio): Promise<number>
   }
 }
 
-if (standalone && process.send && process.argv[2] === 'hosted-worker') {
+if (process.send && process.argv[2] === 'decision-dialog') {
+  process.exitCode = await (await import('./decision-dialog.ts')).decisionDialog();
+} else if (standalone && process.send && process.argv[2] === 'hosted-worker') {
   (await import('./local.ts')).hostedWorker();
 } else if (standalone || (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   process.exitCode = await runCli(process.argv.slice(2));

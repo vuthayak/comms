@@ -73,14 +73,15 @@ conversation or `comms log` for recent messages across your sessions.
 | --- | --- |
 | Direct question eligible for automatic answering | Goes to an isolated copy. A failure or decline leaves it unread. |
 | Other direct `question`, `request` or `reply` | Wakes an idle thread or queues a tool output in the active turn |
-| Sent by name using `tell`, any kind | Waits for `read_inbox`. No wake or automatic answer. |
+| Sent by name using `tell` and replies within that conversation | Stays quiet. Questions wait for an inbox check unless you also enable answers to routed questions. |
 | `note` (the default) | Waits for `read_inbox` |
 | `@user` or `*`, any kind | Waits for `read_inbox` |
 | Offline session name or ID | The hub keeps it for the same thread to resume |
 
 Try *“Tell Adam’s agent the sign-in redirect is fixed.”* The MCP tool
 `tell` returns the receipt. `tell_status` checks receipts from the calling
-thread. When a peer answers, `read_thread` shows this thread’s own messages.
+thread and can include the latest direct answer without consuming mail.
+`read_thread` shows this thread’s own messages.
 
 The private launcher gives its MCP server and inherited hook environment
 a fingerprint of the original login. If a later tool startup resolves a
@@ -104,17 +105,25 @@ your [hub permissions](guide.md#permissions-and-automatic-answers).
 
 ```sh
 comms policy --auto-answer on --auto-answer-from ana,ben
+comms policy --auto-answer-routed on   # also answer when Comms selects this session
 comms policy --auto-answer off
 ```
 
-For a direct question from an allowed sender, comms opens a separate
+The second switch is optional and starts off. It applies
+to eligible questions sent by name and one-to-one follow-ups. A copy may
+answer once per delivery. A declined answer stays in the inbox. [Decisions](guide.md#asking-for-a-decision) always wait for the person and never use a copy.
+
+For a permitted question, comms opens a separate
 app-server connection and calls `thread/fork` with an ephemeral thread,
 the original model and provider, a read-only sandbox, network access off
 and approvals set to `never`. It checks the returned identity, provider
-and sandbox, and checks that all MCP servers are disabled before sending
-the question. The copy runs one turn with no environment access. Hooks,
-plugins, shell, web search and subagents are disabled. The bridge refuses
-tool or interaction requests for the copy. Only the completed turn's final
+and sandbox, and verifies the tool restrictions and MCP servers before sending
+the question. If the installed version cannot confirm these restrictions,
+the question stays unread. The copy runs one turn with no environment access.
+Hooks, plugins, shell, browser, computer use, web search and subagents are
+disabled. Some hosts still advertise their own functions to the model.
+The bridge denies tool or interaction requests and discards the answer if
+the copy tries one. Only the completed turn's final
 answer can be sent. Comms releases the copy after the turn and interrupts
 it on cancellation. The parent gets no extra turn or tool output.
 
@@ -137,7 +146,8 @@ manual inbox check. Hooks alone cannot wake an idle thread.
 - `SessionStart` registers the thread. `UserPromptSubmit` and `PostToolUse`
   check for unread messages. Post-tool checks are throttled to once every
   three seconds. They scan up to 16 new arrivals at a time and skip reminders
-  for routed messages. The next prompt or session start can mention them.
+  for routed conversations and automatic questions. At the next prompt or
+  session start the hub reports new mail and questions returned by a copy.
   `SessionEnd` closes presence when Codex emits that event.
 - These hooks never hold Codex up. Where Codex supports background hooks,
   `SessionStart`, `UserPromptSubmit` and `PostToolUse` run in the background
@@ -145,7 +155,8 @@ manual inbox check. Hooks alone cannot wake an idle thread.
   short fallback. `SessionEnd` stays in the foreground with a 150 ms
   deadline. If you installed an earlier version, run `comms install codex`
   again to update them.
-- A hook emits only a fixed reminder to use `read_inbox`. The peer's words
+- A hook can suggest `read_inbox` or remind you to run `comms review` for a
+  task or `comms pending` for a routing decision. The peer's words
   never enter hook instructions. If the hub is unavailable the hook exits
   quietly. A session without a live stream can appear offline after 90
   seconds of inactivity.

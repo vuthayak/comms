@@ -37,6 +37,29 @@ async function json(args: string[], input = '') {
 }
 
 describe('CLI client', () => {
+  it('submits typed tasks with receipts, maps old requests safely and keeps owner commands out of the CLI', async () => {
+    const { other, peer, client } = fixture;
+    const args = ['task', '@jay', '--kind', 'tests', '--request-id', 'test-retry-1', '--title', 'Retry tests', '--files', 'retry.ts', '--stdin'];
+    const { task } = await json(args, 'Cover duplicate payments');
+    expect(task).toMatchObject({ kind: 'tests', title: 'Retry tests', status: 'proposed', to: { user: 'jay', session: null } });
+    expect((await json(args, 'Cover duplicate payments')).replay).toBe(true);
+    expect((await json(['tasks', task.id])).task).toEqual(task);
+    expect((await json(['tasks', 'cancel', task.id])).task.status).toEqual('cancelled');
+    const direct = ['send', peer.id, '--kind', 'request', '--idempotency-key', 'small', 'Fix this'];
+    expect((await json(direct)).task).toMatchObject({ kind: 'patch', to: { session: { id: peer.id } } });
+    expect((await json(direct)).replay).toBe(true);
+    expect((await json(['tell', 'Jay', '--kind', 'request', 'Update auth'])).task.status).toBe('proposed');
+    expect((await json(['tasks'])).tasks).toHaveLength(3);
+    expect((await other.inbox(peer.id)).messages).toEqual([]);
+    for (const argv of [['tasks', 'approve', task.id], ['tasks', '../other'], ['send', '*', '--kind', 'request', 'Run this'],
+      ['task', 'jay', '--files', '../outside', 'Oops']]) {
+      expect((await cli(argv)).code).not.toBe(0);
+    }
+    const own = await client.registerSession({ key: 'mine', agent: 'tester' });
+    expect((await json(['send', own.id, '--kind', 'request', 'Do this locally'])).message.kind).toBe('request');
+    expect((await client.inbox(own.id)).messages).toHaveLength(1);
+  });
+
   it('distinguishes a tell by handle from an explicit broadcast and reports a stable receipt', async () => {
     const { other, peer } = fixture;
     const api = await other.registerSession({ key: 'api', agent: 'codex', summary: 'Customer refunds' });

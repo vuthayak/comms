@@ -1,22 +1,26 @@
 import {
-  Activity, ArrowRight, Blocks, Check, ChevronRight, ChevronsUpDown, CircleAlert,
+  Activity, ArrowRight, Blocks, Check, ChevronRight, ChevronsUpDown, CircleAlert, ClipboardList,
   CircleCheck, CirclePlus, CircleX, ExternalLink, Globe, HardDrive, Laptop, LayoutGrid, Link2,
   Monitor, Network, Play, Plus, Power, RefreshCw, RotateCcw, Route, PenLine, Search, Server, ShieldCheck, Terminal,
   Unplug, UserPlus, type IconNode,
 } from 'lucide';
 import type { Action, Agent, DesktopState, RequestAction } from '../src/cli/desktop-protocol.ts';
-import type { Session } from '../src/protocol.ts';
+import type { Session, Tell } from '../src/protocol.ts';
 import { agentIcon, agentName, avatar, button, byId, copyButton, el, field, icon, input, presence, square, toast } from './elements.ts';
 import { dialog, dismiss, errorText, panel } from './dialog.ts';
 import { compactMap, network } from './network.ts';
 import { empty, sessionList } from './listing.ts';
 import { handleInput, invitationRows, newInvite } from './invitations.ts';
-import { compose, deliveryNotice } from './compose.ts';
+import { decisions } from './decisions.ts';
+import { compose } from './compose.ts';
+import { routeActivity } from './activity.ts';
+import { enter } from './motion.ts';
 import { routingView } from './routing.ts';
+import { taskView } from './tasks.ts';
 import { permissions, sessionPanel, toggle } from './permissions.ts';
 
 const pages = {
-  overview: ['Overview', LayoutGrid], routing: ['Routing', Route], agents: ['Agents', Blocks], permissions: ['Permissions', ShieldCheck],
+  overview: ['Overview', LayoutGrid], routing: ['Routing', Route], tasks: ['Tasks', ClipboardList], agents: ['Agents', Blocks], permissions: ['Permissions', ShieldCheck],
   invites: ['Invitations', Link2], hub: ['Hub settings', Server], computer: ['This computer', Monitor], checks: ['Diagnostics', Activity],
 } as const;
 type Section = keyof typeof pages;
@@ -58,7 +62,9 @@ function logo() {
   return el('span', 'brand', img, 'comms');
 }
 
-export async function showDesktop(request: RequestAction, preview = false, initialPage: 'routing' | 'overview' = 'overview') {
+type Examples = () => { label: string; body: string; run: () => Tell }[];
+export async function showDesktop(request: RequestAction, examples?: Examples, initialPage: 'routing' | 'overview' | 'tasks' = 'overview') {
+  const preview = !!examples;
   const root = byId('shell');
   let state: DesktopState;
   let page: Section = initialPage;
@@ -68,7 +74,8 @@ export async function showDesktop(request: RequestAction, preview = false, initi
   let mineOnly = false;
   let checking = false;
   let closed = false;
-  let redrawSessions: (() => void) | undefined;
+  let redrawSessions: ((changed: boolean) => void) | undefined;
+  let overviewActivity: ReturnType<typeof routeActivity> | undefined;
 
   async function execute(action: Action, destination?: Section, message?: string) {
     if (pending) throw new Error('Another change is still in progress. Try again in a moment.');
@@ -114,9 +121,8 @@ export async function showDesktop(request: RequestAction, preview = false, initi
         JSON.stringify(state.overrides) !== JSON.stringify(result.overview.overrides);
       Object.assign(state, result.overview);
       root.querySelector('.overview-stale')?.remove();
-      if (!changed) return;
-      if (redrawSessions && state.sessions.length) redrawSessions();
-      else render();
+      if (redrawSessions && state.sessions.length) redrawSessions(changed);
+      else if (changed) render();
     } catch {
       if (before === state && visible() && !root.querySelector('.overview-stale')) {
         root.querySelector('.desk-content')?.prepend(el('p', 'notice overview-stale', 'Session updates paused. Refresh to check your connection.'));
@@ -159,6 +165,13 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     }
   }
   function updatePending() {
+    const tasks = root.querySelector<HTMLElement>('.task-count');
+    if (tasks) {
+      const n = state.service?.workspace === state.active ? state.service?.tasks ?? 0 : 0;
+      tasks.hidden = !n;
+      tasks.textContent = String(n);
+      tasks.title = n + ' waiting for review';
+    }
     const badge = root.querySelector<HTMLElement>('.routing-count');
     if (!badge) return;
     const count = state.service?.workspace === state.active ? state.service?.pending ?? 0 : 0;
@@ -173,7 +186,11 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     query = '';
     render();
     window.scrollTo(0, 0);
-    root.querySelector('h1')?.focus();
+    const main = root.querySelector<HTMLElement>('.desk-content');
+    if (main) enter(main);
+    const active = root.querySelector<HTMLElement>('.rail-link[aria-current]');
+    active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    active?.focus({ preventScroll: true });
   }
   function apply(action: Action, destination: Section, message: string) {
     return async () => { await execute(action, destination, message); dismiss(); };
@@ -252,23 +269,69 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     newInvite(async opts => (await execute({ type: 'invite', ...opts, expiresInSeconds: opts.expiresInSeconds! }))?.invite, preview);
   }
 
-  function routing() {
+  let showSent = false;
+  function newMessage(done: (tell: Tell) => void, startTask = false) {
     const login = state;
-    const send = () => compose({
-      subtitle: 'Sending as @' + login.user + ' in ' + login.active + '. Read replies with comms inbox.',
+    compose({
+      startTask,
+      task: async proposal => {
+        const res = await request({ type: 'propose', ...proposal }, login.revision);
+        if (state !== login) return;
+        if (!('task' in res)) throw new Error('Missing receipt. Check Tasks before retrying.');
+        showSent = true;
+        go('tasks');
+        toast('Proposed to @' + res.task.to.user);
+      },
+      subtitle: preview ? 'Try Adam or Maya. Messages stay in this preview.' :
+        'Sending as @' + login.user + ' in ' + login.active + '. Read replies with comms inbox.',
       tell: async message => {
         const result = await request({ type: 'tell', ...message }, login.revision);
         if (state !== login) return;
         if (!('tell' in result)) throw new Error('Missing delivery receipt. Check Routing before retrying.');
         dismiss();
-        toast(deliveryNotice(result.tell));
-        render();
+        done(result.tell);
       },
     });
+  }
+
+  function tasks() {
+    const login = state;
+    const sent = showSent;
+    showSent = false;
+    const area = el('div', '', heading('Tasks', 'Review requests, choose what your agents can use and share finished drafts.',
+      ...(login.online ? [button('New task', () => newMessage(() => go('routing'), true), 'primary', Plus)] : [])));
+    area.append(taskView({
+      sample: preview, sent,
+      load: async () => {
+        if (!login.online) throw new Error('Connect to your hub and refresh to see tasks.');
+        const data = await request({ type: 'tasks' }, login.revision);
+        if (!('tasks' in data)) throw new Error('Update the hub to manage tasks.');
+        return data.tasks;
+      },
+      localGrants: async () => {
+        const data = await request({ type: 'tasks', localOnly: true }, login.revision);
+        return 'grants' in data ? data.grants : [];
+      },
+      change: async action => {
+        if (login !== state) throw new Error('The workspace changed. Refresh and try again.');
+        await request(action, login.revision);
+      },
+      count: n => {
+        if (state === login && login.service) { login.service.tasks = n; updatePending(); }
+      },
+    }));
+    return area;
+  }
+
+  function routing() {
+    const login = state;
+    const send = () => newMessage(tell => list.replaceChildren(load(tell)));
     const section = el('div', '', heading('Routing', 'Send by name and manage messages that need a session.',
-      ...(login.online ? [button('New message', send, 'primary', PenLine)] : [])));
-    if (!login.online) section.append(el('p', 'notice', 'Connect to your hub to see routing.'));
-    else section.append(routingView(async () => {
+      ...(login.online ? [button('Decisions', () => void decisions(async action => {
+        if (state !== login) throw new Error('The workspace changed. Refresh and try again.');
+        return request(action, login.revision);
+      }), 'secondary', ShieldCheck), button('New message', send, 'primary', PenLine)] : [])));
+    const load = (receipt?: Tell) => routingView(async () => {
       const data = await request({ type: 'routing' }, login.revision);
       if (!('routing' in data)) throw new Error('Update the hub to view routing.');
       if (state === login && login.service?.running && login.service.workspace === login.active) {
@@ -279,26 +342,56 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     }, async change => {
       if (login !== state) throw new Error('The workspace changed. Refresh and try again.');
       await request(change, login.revision);
-    }));
+    }, tell => {
+      if (login !== state) return;
+      mineOnly = false;
+      go('overview');
+      overviewActivity?.show(tell);
+    }, receipt);
+    const list = el('div');
+    if (!login.online) section.append(el('p', 'notice', 'Connect to your hub to see routing.'));
+    else {
+      list.append(load());
+      section.append(list);
+    }
     return section;
   }
 
   function overview() {
+    const map = el('div');
+    const activity = routeActivity(map, state.recent);
+    overviewActivity = activity;
+    const send = () => newMessage(tell => activity.show(tell));
     const top = heading('Overview', state.online ? 'Sessions appear automatically. Select yours to edit permissions.' : 'Check the hub to reconnect your sessions.',
       button('Connect agents', () => go('agents'), 'secondary', Blocks),
-      ...(state.owner && state.online ? [button('Invite teammate', invite, 'primary', UserPlus)] : []));
+      ...(state.owner && state.online ? [button('Invite teammate', invite, 'secondary', UserPlus)] : []),
+      ...(state.online ? [button('New message', send, 'primary', PenLine)] : []));
     if (!state.online) return el('div', '', top, empty(state.stopped ? 'Hub stopped' : 'Hub unavailable',
       state.error || 'Your settings and inboxes are saved.', Unplug,
       button(state.stopped ? 'Start hub' : 'Run diagnostics', state.stopped ? startHub : () => go('checks'), 'primary', state.stopped ? Play : Activity)));
-    if (!state.sessions.length) return el('div', '', top, empty('Waiting for your first session',
+    if (!state.sessions.length) return el('div', '', top, activity.view, empty('Waiting for your first session',
       'Connect an agent once. Start a conversation in the desktop app or terminal and ask it to use comms.', Network,
       button('Choose agents', () => go('agents'), 'primary', Blocks)));
     const search = input('Search agents, files, people…', query);
     search.ariaLabel = 'Search sessions';
     const rows = el('div');
-    const map = el('div');
+    const demos = examples?.() ?? [];
+    const controls = el('div', 'try-routes', el('strong', 'inline', icon(Route, 16), 'Try routing to Adam'),
+      ...demos.map(example => {
+        const run = button(example.label, () => {
+          if (mineOnly || search.value) {
+            mineOnly = false;
+            search.value = '';
+            draw();
+          }
+          activity.show(example.run(), example.body);
+        }, 'route-sample', Play);
+        run.title = example.body;
+        return run;
+      }));
     const count = el('span', 'count');
     const mine = button('My sessions', () => { mineOnly = !mineOnly; draw(); }, 'mine-filter');
+    let mapKey = '';
     const draw = () => {
       mine.setAttribute('aria-pressed', String(mineOnly));
       query = search.value;
@@ -310,19 +403,34 @@ export async function showDesktop(request: RequestAction, preview = false, initi
           button('Next', () => more(n + 1)));
         (pager.firstChild as HTMLButtonElement).disabled = !n;
         (pager.lastChild as HTMLButtonElement).disabled = n * 6 + 6 >= matches.length;
-        panel('Session map', [network(matches.slice(n * 6, n * 6 + 6), sessionInfo), ...(matches.length > 6 ? [pager] : [])], { wide: true });
+        panel('Session map', [network(matches.slice(n * 6, n * 6 + 6), sessionInfo, undefined, state.user), ...(matches.length > 6 ? [pager] : [])], { wide: true });
       };
       count.textContent = String(matches.length);
-      map.replaceChildren(network(matches, sessionInfo, () => more()));
+      const next = JSON.stringify([compactMap.matches, matches.map(s => [s.id, s.name, s.agent, s.host, s.summary, s.status])]);
+      const focus = document.activeElement?.closest<HTMLElement>('[data-session],tr')?.dataset;
+      if (mapKey !== next) {
+        mapKey = next;
+        const open = (s: Session) => sessionInfo(state.sessions.find(current => current.id === s.id) ?? s);
+        map.replaceChildren(network(matches, open, () => more(), state.user));
+        activity.repaint();
+        if (focus?.session) [...map.querySelectorAll<HTMLButtonElement>('.map-node')]
+          .find(node => node.dataset.session === focus.session)?.focus({ preventScroll: true });
+      }
       map.hidden = !matches.length;
       rows.replaceChildren(matches.length ? sessionList(matches, sessionInfo, state.overrides) : mineOnly && !query
         ? empty('No sessions of your own yet', 'Connect an agent, then open a conversation. It will appear here automatically.')
         : empty('No matching sessions', 'Try another name, branch or file.'));
+      if (focus?.key) [...rows.querySelectorAll('tr')].find(row => row.dataset.key === focus.key)
+        ?.querySelector('button')?.focus({ preventScroll: true });
     };
     search.oninput = draw;
-    redrawSessions = draw;
+    redrawSessions = changed => {
+      if (changed) draw();
+      activity.sync(state.recent);
+    };
     draw();
-    return el('div', '', top, map, el('div', 'desk-tools', el('h2', 'inline', 'Sessions', count),
+    return el('div', '', top, el('div', 'map-block', map, !!demos.length && controls, activity.view),
+      el('div', 'desk-tools', el('h2', 'inline', 'Sessions', count),
       el('div', 'session-filters', mine, el('div', 'search', icon(Search, 16), search))), rows);
   }
 
@@ -330,6 +438,7 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     const detail = (term: string, value: string) => el('div', 'detail', el('dt', '', term), el('dd', '', value));
     const mine = s.user === state.user;
     const expected = state.overrides?.[s.id] ?? {};
+    const expectedDefaults = state.policy;
     sessionPanel(s, [
       el('div', 'person', agentIcon(s.agent), el('div', 'stack', el('strong', '', s.name), el('small', '', agentName(s.agent))),
         copyButton(s.name, 'Copy session address'), presence(s.status)),
@@ -339,10 +448,10 @@ export async function showDesktop(request: RequestAction, preview = false, initi
         detail('Branch', s.branch || '—'), s.work && detail('Changing', s.work.files.join(', ') || '—'),
         s.work && detail('Commits', s.work.commits.join(' · ') || '—'), detail('Session ID', s.id)),
       ...(mine && !state.overrides ? [el('small', '', 'Update the hub to enable per-session permissions.')] : []),
-    ], mine && state.policy && state.overrides ? {
-      defaults: state.policy, overrides: expected,
+    ], mine && expectedDefaults && state.overrides ? {
+      defaults: expectedDefaults, overrides: expected,
       save: async overrides => {
-        await execute({ type: 'sessionPolicy', id: s.id, overrides, expected }, undefined, 'Permissions saved for ' + s.name);
+        await execute({ type: 'sessionPolicy', id: s.id, overrides, expected, expectedDefaults }, undefined, 'Permissions saved for ' + s.name);
         dismiss();
       },
     } : undefined);
@@ -524,6 +633,7 @@ export async function showDesktop(request: RequestAction, preview = false, initi
 
   function render() {
     redrawSessions = undefined;
+    overviewActivity = undefined;
     if (closed) return;
     if (!state.active && page === 'computer') {
       root.replaceChildren(el('div', 'desk-content', button('Back to setup', () => go('overview'), 'quiet'), computer()));
@@ -544,8 +654,8 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     const links = el('div', 'rail-links');
     for (const [id, [title, glyph]] of Object.entries(pages)) {
       const link = button(title, () => go(id as Section), 'rail-link', glyph);
-      if (id === 'routing') {
-        const badge = el('span', 'routing-count');
+      if (id === 'routing' || id === 'tasks') {
+        const badge = el('span', id === 'tasks' ? 'task-count' : 'routing-count');
         badge.setAttribute('aria-hidden', 'true');
         link.append(badge);
       }
@@ -570,7 +680,7 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     }
     bar.append(el('span', 'inline hub-state ' + (state.online ? 'online' : 'offline'), el('i', 'dot'), state.online ? 'Hub online' : state.stopped ? 'Stopped' : 'Offline'),
       square('Refresh', RefreshCw, refresh));
-    const content = { overview, routing, agents, permissions: account, invites, hub, computer, checks }[page]();
+    const content = { overview, routing, tasks, agents, permissions: account, invites, hub, computer, checks }[page]();
     const main = el('div', 'desk-content' + (page === 'overview' ? ' full' : ''), content);
     const error = state.error && (state.online || page !== 'overview') ? el('p', 'notice', state.error) : null;
     if (error) main.prepend(error);
@@ -578,7 +688,7 @@ export async function showDesktop(request: RequestAction, preview = false, initi
     updatePending();
     document.title = pages[page][0] + ' · ' + state.active + ' · comms';
   }
-  compactMap.addEventListener('change', () => { if (state?.active && page === 'overview') render(); });
+  compactMap.addEventListener('change', () => redrawSessions?.(true));
   if (!preview) {
     const check = () => { void monitor(); void pollOverview(); };
     window.setInterval(check, 5000);

@@ -461,11 +461,13 @@ test('routes by name, shows a private queue, and assigns once without a broadcas
   };
   await send('Alex Chen', 'The webhook retries are ready');
   await expect(page.locator('.messages')).toContainText('Routed');
+  await expect(page.locator('#activity')).toContainText('alex/api');
   expect((await alex.client.inbox(sessions[0]!.id)).messages.at(-1)).toMatchObject({
     from: { name: 'maya/browser' }, body: 'The webhook retries are ready', routed: true,
   });
   expect((await alex.client.inbox(sessions[4]!.id)).messages).toHaveLength(0);
   await send('@alex', 'Hi <b>there</b>');
+  await expect(page.locator('dialog .route-activity')).toContainText('Queued');
   await expect(page.locator('.route-receipt').first()).toContainText('queued');
   await button(page, 'Close').click();
   const owner = await page.context().newPage();
@@ -486,6 +488,39 @@ test('routes by name, shows a private queue, and assigns once without a broadcas
   await owner.close();
   await button(page, 'Routing').click();
   await expect(page.locator('.route-receipt').first()).toContainText('alex/worker');
+  await button(page, 'Show on map').first().click();
+  await expect(page.locator('.map-node[data-leg="out"]')).toContainText('alex/worker');
+  expect((await maya.client.tells()).length).toBe(2);
+});
+
+test('the session map follows my own new receipts and leaves old and unrelated traffic alone', async ({ page, app }) => {
+  const { maya, alex, sessions } = app;
+  const send = (body: string) => maya.client.tell({ from: sessions[1]!.id, person: 'Alex', body });
+  await send('Review the webhook retries');
+  await connect(page, app, maya.token);
+  const activity = page.locator('#activity .route-activity');
+  const refresh = async () => {
+    await page.locator('#refresh').click();
+    await expect(page.locator('#refresh')).toBeEnabled();
+  };
+  await alex.client.tell({ from: sessions[0]!.id, person: 'Sam', body: 'Private note' });
+  await refresh();
+  await expect(activity).toBeHidden();
+  const { tell } = await send('Thanks!');
+  await refresh();
+  await expect(activity).toContainText('Queued');
+  await expect(page.locator('.route-clock')).toBeVisible();
+  await expect(page.locator('.map-node[data-leg="out"]')).toHaveCount(0);
+  await alex.client.assignPending(tell.id, sessions[4]!.id);
+  await refresh();
+  await expect(activity).toContainText('Delivered');
+  await expect(page.locator('.map-node[data-leg="in"]')).toContainText('maya/web');
+  await expect(page.locator('.map-node[data-leg="out"]')).toContainText('alex/worker');
+  await expect(page.locator('body')).not.toContainText('Thanks!');
+  await button(page, 'Clear route').click();
+  await refresh();
+  await expect(activity).toBeHidden();
+  await expect(page.locator('#map [data-leg]')).toHaveCount(0);
 });
 
 test('ambiguous names stay unsent until the sender supplies an exact handle', async ({ page, app }) => {
@@ -522,8 +557,8 @@ test('an old permissions form cannot undo a later revocation', async ({ page, ap
 
 test('the queue filters restricted sessions and recovers from a concurrent dismissal', async ({ page, app }) => {
   const client = app.alex.client;
-  const { tell } = await app.maya.client.tell({ person: 'Alex', from: app.sessions[1]!.id, kind: 'request', body: 'Can you check?' });
-  await client.setSessionPolicy(app.sessions[0]!.id, { receiveRequestsFrom: [] });
+  const { tell } = await app.maya.client.tell({ person: 'Alex', from: app.sessions[1]!.id, kind: 'question', body: 'Is that correct?' });
+  await client.setSessionPolicy(app.sessions[0]!.id, { receiveFrom: [] });
   await connect(page, app, app.alex.token);
   await tab(page, 'Messages');
   await button(page, 'Routing').click();
@@ -536,6 +571,38 @@ test('the queue filters restricted sessions and recovers from a concurrent dismi
   await expect(page.locator('.route-mail')).toHaveCount(0);
   await expect(page.locator('.routing [role=alert]')).toContainText('waiting');
   expect((await client.inbox(app.sessions[4]!.id)).messages).toHaveLength(0);
+});
+
+test('the dashboard proposes and withdraws work without taking ownership or delivering a message', async ({ page, app }) => {
+  const ownerCalls: string[] = [];
+  page.on('request', r => { if (/\/v1\/(owner\/|me\/owner-key)/.test(r.url())) ownerCalls.push(r.url()); });
+  await connect(page, app, app.maya.token);
+  const dialog = page.getByRole('dialog');
+  await button(page, 'New message').click();
+  const own = dialog.locator('option', { hasText: 'maya/web' });
+  const kind = dialog.getByLabel('Message type', { exact: true });
+  await kind.selectOption('request');
+  await expect(own).toBeDisabled();
+  await kind.selectOption('note');
+  await expect(own).toBeEnabled();
+  await kind.selectOption('request');
+  await dialog.getByLabel('Person', { exact: true }).fill('Alex');
+  await dialog.getByLabel('Task type', { exact: true }).selectOption('tests');
+  await dialog.getByLabel('Task title').fill('Test webhook retries');
+  await dialog.locator('textarea').fill('Handle duplicates <button>execute</button>');
+  await button(page, 'Propose task').click();
+  await expect(dialog.locator('.task-list')).toContainText('Handle duplicates <button>execute</button>');
+  await expect(button(page, 'execute')).toHaveCount(0);
+  await expect(button(page, 'Approve and draft')).toHaveCount(0);
+  const [task] = await app.maya.client.tasks();
+  expect(task).toMatchObject({ status: 'proposed', kind: 'tests', to: { user: 'alex', session: null } });
+  await button(page, 'Cancel task').click();
+  await button(page, 'Cancel task').click();
+  await expect(dialog.locator('.task-list')).toContainText('Cancelled');
+  expect((await app.maya.client.getTask(task!.id)).body).toBeNull();
+  expect(ownerCalls).toEqual([]);
+  const inbox = await app.alex.client.inbox(app.sessions[0]!.id);
+  expect(JSON.stringify(inbox.messages)).not.toContain('Handle duplicates');
 });
 
 test('a lost tell receipt can be recovered without duplicate mail', async ({ page, app }) => {

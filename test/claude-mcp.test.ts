@@ -137,6 +137,20 @@ describe('Claude Code with the channel loaded', () => {
     expect(agent.getInstructions()).toContain('<channel source="comms"');
   });
 
+  it('rejects legacy cross-user requests without waking the channel or leaving unread instructions', async () => {
+    await expect(peerSend('Rename the field', 'request')).rejects.toMatchObject({ code: 'use_task' });
+    const proposed = await fixture.other.createTask({
+      from: fixture.peer.id, session: self.id, kind: 'patch', title: 'Rename', body: 'Rename the field', requestId: 'rename_field',
+    });
+    expect(proposed.task.status).toBe('proposed');
+    // Wait for a subsequent event on the same stream before checking for unwanted pushes.
+    await peerSend('Version two is ready', 'note');
+    await until(() => readRunState(PID, env)?.unread.length === 1, 'the passive note');
+    expect(channelEvents()).toEqual([]);
+    expect(await unreadOnHub()).toEqual(['Version two is ready']);
+    expect((await hook('PostToolUse', { tool_name: 'Edit' })).stdout).toBe('');
+  });
+
   it('pushes a question into the session, marks it read, and the reply tool answers it', async () => {
     const sent = await peerSend('What does GET /orders return?');
     await until(() => channelEvents().length === 1, 'the channel event');
@@ -174,20 +188,21 @@ describe('Claude Code without the channel', () => {
   beforeEach(() => connect(false));
 
   it('leaves the turn alone and clears the message only after read_inbox', async () => {
-    await peerSend('Can you rename the cursor field?', 'request');
+    const question = 'Was the cursor field renamed?';
+    await peerSend(question);
     await until(() => readRunState(PID, env)?.unread.length === 1, 'the unread state');
     expect(channelEvents()).toEqual([]);
-    expect(await unreadOnHub()).toEqual(['Can you rename the cursor field?']);
+    expect(await unreadOnHub()).toEqual([question]);
 
     const mid = JSON.parse((await hook('PostToolUse', { tool_name: 'Edit' })).stdout);
     expect(mid.hookSpecificOutput.additionalContext).toContain('1 of them waiting for an answer');
     expect(await hook('Stop')).toEqual({ stdout: '', exitCode: 0 });
     expect(JSON.stringify(mid)).not.toContain('rename');
-    expect(await unreadOnHub()).toEqual(['Can you rename the cursor field?']);
+    expect(await unreadOnHub()).toEqual([question]);
 
     const inbox = await agent.callTool({ name: 'read_inbox', arguments: {} });
     const text = JSON.stringify(inbox.content);
-    expect(text).toContain('Can you rename the cursor field?');
+    expect(text).toContain(question);
     expect(text).toContain('not from your user');
     await until(() => readRunState(PID, env)?.unread.length === 0, 'the unread state to clear');
     expect((await hook('Stop')).stdout).toBe('');

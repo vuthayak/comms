@@ -1,4 +1,4 @@
-import type { Message, Session, Tell, TellKind, TellRequest } from '../src/protocol.ts';
+import type { CreateTaskRequest, Message, Session, TaskKind, TellKind, TellRequest } from '../src/protocol.ts';
 import { panel } from './dialog.ts';
 import { dropdown, el, field, input, select } from './elements.ts';
 
@@ -6,16 +6,13 @@ export function randomKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 }
 
-export function deliveryNotice(tell: Tell) {
-  if (tell.status === 'delivered') return 'Delivered to ' + tell.to?.name;
-  if (tell.status === 'queued') return 'Waiting for a session · @' + tell.person;
-  return 'Message ' + tell.status;
-}
-
 interface ComposeOptions {
   subtitle: string;
+  task: (request: Omit<CreateTaskRequest, 'from'>) => Promise<void>;
+  startTask?: boolean;
   tell: (request: Omit<TellRequest, 'from'>) => Promise<void>;
   direct?: {
+    user: string;
     targets: Session[];
     session?: Session;
     reply?: Message;
@@ -32,7 +29,10 @@ export function compose(options: ComposeOptions) {
     [s.id, s.name + (s.status === 'offline' ? ' (offline)' : '')])], session?.id ?? 'person');
   const person = input('Name or @handle', '', 80);
   const who = field('Person', person);
-  const kind = select('Message type', [['note', 'Note'], ['question', 'Question'], ['request', 'Request']]);
+  const kind = select('Message type', [['note', 'Note'], ['question', 'Question'], ['decision', 'Decision'], ['request', 'Task request']], options.startTask ? 'request' : 'note');
+  const work = select('Task type', [['patch', 'Propose code changes'], ['review', 'Review code'], ['tests', 'Draft tests']]);
+  const title = input('What should change?', '', 120);
+  const taskFields = el('div', 'task-fields', field('Task type', dropdown(work)), field('Task title', title));
   const body = el('textarea');
   body.required = true;
   body.maxLength = 16000;
@@ -40,28 +40,45 @@ export function compose(options: ComposeOptions) {
   body.placeholder = 'Write a message…';
   const notice = el('small');
   function explain() {
+    const decision = !reply && kind.value === 'decision';
+    const task = !reply && kind.value === 'request';
+    targets.forEach((s, i) => {
+      const option = to.options[i + 1]!;
+      option.disabled = task && (s.user === direct?.user || ['human', 'claude-desktop', 'comms-hub'].includes(s.agent));
+      if (option.disabled && option.selected) to.value = 'person';
+    });
     const routed = !reply && to.value === 'person';
+    taskFields.hidden = !task;
+    title.required = task;
+    body.placeholder = task ? 'Describe the objective, context and expected outcome…' : decision ? 'What choice do you need this person to make?' : 'Write a message…';
+    const submit = form.querySelector('button[type=submit]')!;
+    submit.textContent = task ? 'Propose task' : decision ? 'Ask for a decision' : reply ? 'Send reply' : 'Send message';
     who.hidden = !routed;
     person.required = routed;
     const target = targets.find(s => s.id === (reply ? reply.from.id : to.value));
-    notice.textContent = routed ? 'Comms picks one session using the message and current work. If there’s no clear match, the message waits privately for up to 7 days.'
+    notice.textContent = task ? 'The recipient controls what runs. You’ll see the draft only when they share it.'
+      : decision ? 'Only the person can respond. Their agent can explain the options and must wait for their decision.'
+      : routed ? 'Comms picks one session using the message and current work. If there’s no clear match, the message waits privately for up to 7 days.'
       : target?.status === 'offline' ? 'This session is offline. The hub will hold your message.'
       : !reply && kind.value === 'note' ? 'Notes wait for the next inbox check.'
       : 'A direct ' + (reply ? 'reply' : kind.value) + ' may wake an idle agent.';
   }
-  explain();
   to.onchange = kind.onchange = explain;
   const content: HTMLElement[] = reply ? [
     el('p', 'description', 'Replying to ' + reply.from.name),
     el('blockquote', '', reply.body),
-  ] : [...(targets.length ? [field('To', dropdown(to))] : []), who, field('Message type', dropdown(kind))];
+  ] : [...(targets.length ? [field('To', dropdown(to))] : []), who, field('Message type', dropdown(kind)), taskFields];
   content.push(field('Message', body), notice);
   let key = randomKey();
-  const form = panel(reply ? 'Reply' : 'New message', content, {
+  const form = panel(reply ? 'Reply' : options.startTask ? 'New task' : 'New message', content, {
     subtitle: options.subtitle,
     submit: { label: reply ? 'Send reply' : 'Send message', save: async () => {
       const text = body.value.trim();
       if (!text) throw new Error('Write a message before sending.');
+      if (!reply && kind.value === 'request') {
+        return options.task({ ...(to.value === 'person' ? { person: person.value } : { session: to.value }),
+          kind: work.value as TaskKind, title: title.value.trim(), body: text, requestId: key });
+      }
       if (!reply && to.value === 'person') {
         if (!person.value.trim()) throw new Error('Enter a name or @handle.');
         return options.tell({ person: person.value, body: text, kind: kind.value as TellKind, requestId: key });
@@ -74,5 +91,6 @@ export function compose(options: ComposeOptions) {
     } },
   });
   form.oninput = () => { key = randomKey(); };
+  explain();
   (session || reply ? body : person).focus();
 }

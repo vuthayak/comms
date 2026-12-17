@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdapterContext } from '../src/adapter.ts';
 import { claudeAdapter, isWaitedOn } from '../src/adapters/claude/index.ts';
 import { runClaudeHook } from '../src/adapters/claude/hooks.ts';
@@ -165,6 +165,22 @@ describe('adapter', () => {
     expect(isWaitedOn({ kind: 'question', to: 's_ana' })).toBe(true);
   });
 
+  it('never falls back to channel push for quiet mail when the native conversation is unknown', async () => {
+    const adapter = claudeAdapter({ env, pid: LIVE_PID, channel: true });
+    const { context, sent } = fakeContext();
+    await adapter.start!(context);
+    const quiet = [
+      message({ routed: true, background: true, autoAnswer: true, to: '@ana/api' }),
+      message({ passive: true, kind: 'reply', auto: true }),
+      message({ passive: true, background: true, autoAnswer: true }),
+    ];
+    await adapter.unread!(quiet, context);
+    for (const item of quiet) expect(await adapter.deliver!(item, context)).toBe('none');
+    expect(sent).toEqual([]);
+    expect(readRunState(LIVE_PID, env)?.unread).toEqual(quiet.map(({ id, seq }) => ({ id, seq, waiting: false })));
+    await adapter.stop!();
+  });
+
   it('pushes nothing without a channel and reports a failed push as not delivered', async () => {
     const quiet = claudeAdapter({ env, pid: LIVE_PID, channel: false });
     const a = fakeContext();
@@ -252,6 +268,66 @@ describe('hooks', () => {
     expect(nudge.hookSpecificOutput.hookEventName).toBe('PostToolUse');
     expect(nudge.hookSpecificOutput.additionalContext).toContain('2 unread messages');
     expect((await hook('PostToolUse', { tool_name: 'Bash' })).stdout).toBe('');
+  });
+
+  it('mentions replies and follow-ups to routed mail once at the next prompt, even with direct addresses', async () => {
+    await withUnread([message({ kind: 'reply', passive: true }), message({ kind: 'question', passive: true })]);
+    expect((await hook('PostToolUse', { tool_name: 'Bash' })).stdout).toBe('');
+    expect((await hook('UserPromptSubmit')).stdout).toContain('2 unread messages');
+    expect((await hook('UserPromptSubmit')).stdout).toBe('');
+  });
+
+  it('mentions the same task again after a snooze clears and restores its review signal', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const adapter = claudeAdapter({ env, pid: LIVE_PID, channel: true });
+    const { context, sent } = fakeContext();
+    let snoozed = false;
+    context.client.attention = async () => ({
+      tasks: snoozed ? 0 : 1, pending: 0, unread: 0, quiet: 0,
+      version: snoozed ? '0000000000000000' : '1111111111111111',
+    });
+    try {
+      await adapter.start!(context);
+      expect((await hook('UserPromptSubmit')).stdout).toContain('comms review');
+      expect((await hook('UserPromptSubmit')).stdout).toBe('');
+      snoozed = true;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await hook('UserPromptSubmit')).stdout).toBe('');
+      snoozed = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await hook('PostToolUse')).stdout).toBe('');
+      expect((await hook('UserPromptSubmit')).stdout).toContain('comms review');
+      expect((await hook('UserPromptSubmit')).stdout).toBe('');
+      expect(sent).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await adapter.stop!();
+    }
+  });
+
+  it('mentions an older declined question once even after a newer message was hinted', async () => {
+    env.CLAUDE_CODE_SESSION_ID = 'native-1';
+    const { promise, resolve } = Promise.withResolvers<{ text: string }>();
+    const adapter = claudeAdapter({
+      env, pid: LIVE_PID, channel: true, forkRunner: { agent: 'claude-code', answer: () => promise },
+    });
+    const { context, sent } = fakeContext();
+    context.client.autoAnswerCheck = async () => ({ allowed: true });
+    const older = message({ routed: true, autoAnswer: true, background: true, to: '@ana/api' });
+    const newer = message({ kind: 'note' });
+    try {
+      await adapter.start!(context);
+      await adapter.unread!([older], context);
+      expect(await adapter.deliver!(older, context)).toBe('none');
+      await adapter.unread!([older, newer], context);
+      expect((await hook('UserPromptSubmit')).stdout).toContain('1 unread message');
+      resolve({ text: 'DECLINE: requires a decision' });
+      await vi.waitFor(() => expect(readRunState(LIVE_PID, env)?.unread).toHaveLength(2));
+      expect((await hook('PostToolUse')).stdout).toBe('');
+      expect((await hook('UserPromptSubmit')).stdout).toContain('2 unread messages');
+      expect((await hook('UserPromptSubmit')).stdout).toBe('');
+      expect(sent).toEqual([]);
+    } finally { await adapter.stop!(); }
   });
 
   it('ignores legacy Stop hooks and leaves incoming mail for the next natural reminder', async () => {

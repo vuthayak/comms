@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { builtCli } from '../adapters/codex/install.ts';
-import { CURSOR_MATCHER } from '../adapters/cursor/index.ts';
+import { CURSOR_MATCHER, OLD_CURSOR_MATCHER } from '../adapters/cursor/index.ts';
 import { checkInstallPath, installedArgs, standalone } from '../runtime.ts';
 import { CHAT_SERVER } from '../adapter.ts';
 
@@ -67,17 +67,18 @@ function cursorHooks(dir: string, cli: string, node: string) {
   const entry = { command, matcher: CURSOR_MATCHER };
   const list: unknown[] = Array.isArray(hooks.preToolUse) ? hooks.preToolUse : [];
   const ours = (hook: unknown) => isDeepStrictEqual(hook, entry);
-  if (list.some(h => object(h) && h.command === command && !ours(h))) {
+  const previous = (hook: unknown) => isDeepStrictEqual(hook, { command, matcher: OLD_CURSOR_MATCHER });
+  if (list.some(h => object(h) && h.command === command && !ours(h) && !previous(h))) {
     throw new Error('The comms hook was edited in ' + file.path + '. Review it before continuing.');
   }
   const installed = list.some(ours);
   return { ...file, installed, edit(install: boolean) {
-    if (install === installed) return false;
+    if (install === installed && !list.some(previous)) return false;
+    const rest = list.filter(h => !ours(h) && !previous(h));
     if (install) {
       file.data.version = 1;
-      hooks.preToolUse = [...list, entry];
+      hooks.preToolUse = [...rest, entry];
     } else {
-      const rest = list.filter(h => !ours(h));
       if (rest.length) hooks.preToolUse = rest;
       else delete hooks.preToolUse;
     }

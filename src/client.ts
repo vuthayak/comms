@@ -4,6 +4,9 @@
  */
 import { EVENT_MESSAGE } from './events.ts';
 import type {
+  AttentionResponse,
+  ListDecisionsResponse,
+  DecisionResponse,
   ListPendingResponse,
   ListTellsResponse,
   PendingItem,
@@ -49,6 +52,10 @@ import type {
   ThreadResponse,
   UpdateSessionRequest,
   User,
+  ApproveTaskRequest, CancelTaskRequest, ClaimTaskRequest, ClaimTaskResponse, CompleteTaskRequest, CreateTaskRequest,
+  CreateTaskResponse, DeclineTaskRequest, FailTaskRequest, LaterTaskRequest, ListOwnerTasksResponse, ListTasksResponse,
+  OwnerKeyResponse, OwnerTask, OwnerTaskResponse, ReleaseTaskRequest, RenewTaskRequest, RenewTaskResponse, RetryTaskRequest,
+  Task, TaskStatus,
 } from './protocol.ts';
 
 export interface HubClientOptions {
@@ -213,8 +220,15 @@ export class HubClient {
 
   /** Replaces a session's own settings. {} puts it back on the account policy. */
   /** With `expected` (the overrides as read), the save is refused with conflict if they changed meanwhile. */
-  setSessionPolicy(sessionId: string, overrides: SessionPolicyOverrides, expected?: SessionPolicyOverrides): Promise<SessionPolicyResponse> {
-    return this.request('PUT', `/v1/sessions/${encodeURIComponent(sessionId)}/policy`, { overrides, expected });
+  /**
+   * With `expected` (the overrides as read) and `expectedDefaults` (the account
+   * policy as read, `defaults`), the save is refused with conflict if either
+   * changed meanwhile.
+   */
+  setSessionPolicy(
+    sessionId: string, overrides: SessionPolicyOverrides, expected?: SessionPolicyOverrides, expectedDefaults?: Policy,
+  ): Promise<SessionPolicyResponse> {
+    return this.request('PUT', `/v1/sessions/${encodeURIComponent(sessionId)}/policy`, { overrides, expected, expectedDefaults });
   }
 
   /** With `expected` (what was read), the save is refused with conflict if the policy changed meanwhile. */
@@ -223,8 +237,8 @@ export class HubClient {
   }
 
   /** Asks the hub, just before a fork starts, whether this session may still answer the question automatically. */
-  autoAnswerCheck(sessionId: string, messageId: string, signal?: AbortSignal): Promise<AutoCheckResponse> {
-    return this.request('POST', `/v1/sessions/${sessionId}/auto-check`, { messageId }, signal);
+  autoAnswerCheck(sessionId: string, messageId: string, signal?: AbortSignal, attempt?: 'claim' | 'finish'): Promise<AutoCheckResponse> {
+    return this.request('POST', `/v1/sessions/${sessionId}/auto-check`, { messageId, ...(attempt ? { attempt } : {}) }, signal);
   }
 
   /** Who is working on a path, a topic or in a repository, best match first. */
@@ -297,9 +311,112 @@ export class HubClient {
     return (await this.request<{ tell: Tell }>('POST', `/v1/me/pending/${encodeURIComponent(id)}/dismiss`)).tell;
   }
 
+  // -- delegation: tasks (account token) -------------------------------------
+
+  /** Proposes a task to a person's agent. Nothing reaches their sessions; they approve it themselves. */
+  createTask(req: CreateTaskRequest): Promise<CreateTaskResponse> {
+    return this.request('POST', '/v1/tasks', req);
+  }
+
+  /** The caller's own proposed tasks, newest first. */
+  async tasks(limit?: number): Promise<Task[]> {
+    const query = limit === undefined ? '' : `?limit=${limit}`;
+    return (await this.request<ListTasksResponse>('GET', `/v1/tasks${query}`)).tasks;
+  }
+
+  async getTask(id: string): Promise<Task> {
+    return (await this.request<{ task: Task }>('GET', `/v1/tasks/${encodeURIComponent(id)}`)).task;
+  }
+
+  /** Tasks proposed from one of the caller's sessions. */
+  async sessionTasks(sessionId: string, limit?: number): Promise<Task[]> {
+    const query = limit === undefined ? '' : `?limit=${limit}`;
+    return (await this.request<ListTasksResponse>('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/tasks${query}`)).tasks;
+  }
+
+  async sessionTask(sessionId: string, taskId: string): Promise<Task> {
+    return (await this.request<{ task: Task }>(
+      'GET', `/v1/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}`,
+    )).task;
+  }
+
+  async cancelTask(id: string, req: CancelTaskRequest): Promise<Task> {
+    return (await this.request<{ task: Task }>('POST', `/v1/tasks/${encodeURIComponent(id)}/cancel`, req)).task;
+  }
+
+  /** The account's owner key, once: refused with owner_key_exists after the first claim. Keep it away from agents. */
+  claimOwnerKey(): Promise<OwnerKeyResponse> {
+    return this.request('POST', '/v1/me/owner-key');
+  }
+
+  // -- delegation: the person's own actions (owner key) ------------------------
+
+  async ownerTasks(query: { status?: TaskStatus; session?: string; includeLater?: boolean; limit?: number } = {}): Promise<OwnerTask[]> {
+    const params = new URLSearchParams();
+    if (query.status) params.set('status', query.status);
+    if (query.session) params.set('session', query.session);
+    if (query.includeLater) params.set('includeLater', '1');
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    const text = params.toString();
+    return (await this.request<ListOwnerTasksResponse>('GET', `/v1/owner/tasks${text ? '?' + text : ''}`)).tasks;
+  }
+
+  async ownerTask(id: string): Promise<OwnerTask> {
+    return (await this.request<OwnerTaskResponse>('GET', `/v1/owner/tasks/${encodeURIComponent(id)}`)).task;
+  }
+
+  private async ownerAction(id: string, action: string, req: object): Promise<OwnerTask> {
+    return (await this.request<OwnerTaskResponse>('POST', `/v1/owner/tasks/${encodeURIComponent(id)}/${action}`, req)).task;
+  }
+
+  approveTask(id: string, req: ApproveTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'approve', req); }
+  declineTask(id: string, req: DeclineTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'decline', req); }
+  laterTask(id: string, req: LaterTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'later', req); }
+  retryTask(id: string, req: RetryTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'retry', req); }
+  releaseTask(id: string, req: ReleaseTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'release', req); }
+  completeTask(id: string, req: CompleteTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'complete', req); }
+  failTask(id: string, req: FailTaskRequest): Promise<OwnerTask> { return this.ownerAction(id, 'fail', req); }
+
+  /** Takes an approved task for this computer's runner. Succeeds once. */
+  claimTask(id: string, req: ClaimTaskRequest): Promise<ClaimTaskResponse> {
+    return this.request('POST', `/v1/owner/tasks/${encodeURIComponent(id)}/claim`, req);
+  }
+
+  renewTask(id: string, req: RenewTaskRequest): Promise<RenewTaskResponse> {
+    return this.request('POST', `/v1/owner/tasks/${encodeURIComponent(id)}/renew`, req);
+  }
+
+  /** Decisions waiting for the person's answer, oldest first: read or not, on any of their sessions. Owner key only. */
+  async ownerDecisions(): Promise<Message[]> {
+    return (await this.request<ListDecisionsResponse>('GET', '/v1/owner/decisions')).decisions;
+  }
+
+  /** One decision still waiting for the person, by id, under the same rules as the list. Owner key only. */
+  async ownerDecision(id: string): Promise<Message> {
+    return (await this.request<DecisionResponse>('GET', `/v1/owner/decisions/${encodeURIComponent(id)}`)).decision;
+  }
+
+  /** The person's answer, sent from the session the decision reached to the one that asked. Owner key only. Once. */
+  answerDecision(id: string, body: string): Promise<SendMessageResponse> {
+    return this.request('POST', `/v1/owner/decisions/${encodeURIComponent(id)}/answer`, { body });
+  }
+
+  rotateOwnerKey(): Promise<OwnerKeyResponse> {
+    return this.request('POST', '/v1/owner/key/rotate');
+  }
+
   /** Tells the hub the session is alive. Not needed while `subscribe` holds a stream open. */
-  heartbeat(id: string): Promise<HeartbeatResponse> {
-    return this.request('POST', `/v1/sessions/${id}/heartbeat`);
+  heartbeat(id: string, options: { attention?: boolean } = {}): Promise<HeartbeatResponse> {
+    return this.request('POST', `/v1/sessions/${id}/heartbeat${options.attention ? '?attention=1' : ''}`);
+  }
+
+  /**
+   * What waits for this session, as counts only: unread (and how many are
+   * quiet), tasks and pending tells it is the one to mention, and a version
+   * that changes only when these do. Does not mark the session alive.
+   */
+  attention(id: string, signal?: AbortSignal): Promise<AttentionResponse> {
+    return this.request('GET', `/v1/sessions/${encodeURIComponent(id)}/attention`, undefined, signal);
   }
 
   /** Marks the session offline. Messages sent to it are kept for when it registers again. */
@@ -504,6 +621,11 @@ export class HubClient {
 
   async adminRemoveUser(name: string): Promise<void> {
     await this.request('DELETE', `/v1/admin/users/${encodeURIComponent(name)}`);
+  }
+
+  /** Lets the person claim a new owner key, for when someone else claimed theirs. */
+  async adminClearOwnerKey(name: string): Promise<void> {
+    await this.request('DELETE', `/v1/admin/users/${encodeURIComponent(name)}/owner-key`);
   }
 
   /** The audit log, oldest first. With `recent`, the newest `limit` messages instead. */

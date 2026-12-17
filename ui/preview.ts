@@ -2,7 +2,8 @@
 import type { DesktopState, RequestAction, Result } from '../src/cli/desktop-protocol.ts';
 import { chooseRoute, resolvePerson } from '../src/hub/route.ts';
 import { assignmentOptions, type RoutingData } from '../src/routing-controls.ts';
-import type { Session, Tell } from '../src/protocol.ts';
+import type { Session, Tell, TellKind, Task, OwnerTask } from '../src/protocol.ts';
+import type { TaskBoard } from '../src/tasks/controls.ts';
 import { showDesktop } from './desktop.ts';
 
 const now = () => new Date().toISOString();
@@ -62,6 +63,78 @@ function routing(state: DesktopState) {
 let current = make('northstar', 'vishvah', true, true, true, true);
 make('personal', 'vishvah', true, false, false);
 const { agents, device } = current;
+
+const boards = new WeakMap<DesktopState, TaskBoard>();
+function board() {
+  const saved = boards.get(current);
+  if (saved) return saved;
+  const sessions = current.sessions.filter(s => s.user === current.user).map(s => ({ ...s, binding: 'preview' }));
+  const data: TaskBoard = { enabled: true, sessions, incoming: [], sent: [], grants: [], proofs: {} };
+  if (current.active === 'northstar') {
+    data.sent.push({
+      id: 'k_preview_redirect', from: { id: 's_3', user: current.user, name: current.user + '/web' },
+      to: { user: 'adam', session: { id: 's_5', name: 'adam/accounts' } }, kind: 'patch',
+      title: 'Keep the return path after sign-in', body: 'Preserve the intended page when redirecting to login.',
+      status: 'released', reason: 'Shared by Adam', edited: false, revision: 5,
+      result: { kind: 'patch', summary: 'Encode the return path as a query parameter.',
+        patch: '--- a/signIn.ts\n+++ b/signIn.ts\n@@ -1,3 +1,3 @@\n function signIn(path: string) {\n-  return "/login";\n+  return "/login?next=" + encodeURIComponent(path);\n }\n' },
+      createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+    });
+    for (const [i, sender, kind, title, body] of [
+      [1, 'maya/checkout', 'review', 'Check duplicate webhook deliveries', 'Could you check whether a retried payment sends a second receipt? I want to avoid two emails for the same order.'],
+      [5, 'adam/accounts', 'tests', 'Cover expired sign-in links', 'Draft a test for the redirect when a customer opens an expired link.'],
+    ] as const) {
+      const id = 'k_preview_' + i;
+      const t: OwnerTask = {
+        id, from: { id: 's_' + i, user: sender.split('/')[0]!, name: sender },
+        to: { user: current.user, session: sessions[i === 1 ? 0 : 1]! }, kind, title, body, status: 'proposed',
+        reason: 'Waiting for review', edited: false, revision: 1, result: null, createdAt: now(), updatedAt: now(),
+        expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(), instructions: null, suggestedFiles: [],
+        approvedBy: null, route: { reason: 'Matching work topic', candidates: sessions },
+        run: null, resultHash: null, retries: 0, laterUntil: null,
+      };
+      data.incoming.push(t);
+      data.proofs[id] = 'preview';
+    }
+  }
+  boards.set(current, data);
+  return data;
+}
+
+function simulateTell(person: string, body: string, kind: TellKind = 'note', source?: Session): Tell {
+  const data = routing(current);
+  const names = new Set([current.user, ...current.sessions.map(s => s.user)]);
+  const account = resolvePerson(person, [...names].map(name => ({ name, createdAt: now(), displayName: null })));
+  if (!account || account === 'ambiguous') throw new Error('Choose someone in this preview workspace. Try Adam or Maya in northstar.');
+  const sender: Session = source ?? {
+    id: 's_human', user: current.user, name: current.user + '/human', agent: 'human',
+    repo: null, dir: null, host: null, branch: null, work: null, status: 'online', summary: null, createdAt: now(), lastSeenAt: now(),
+  };
+  const visibleWork = (s: Session) => ({
+    ...s, work: current.shareWork && (s.user !== current.user || device.shareWork) ? s.work : null,
+  });
+  const candidates = current.sessions.filter(s => s.user === account.name).map(visibleWork);
+  const { session, reason } = chooseRoute({ sender: visibleWork(sender), candidates, body,
+    defaultSessionId: account.name === current.user ? data.settings.defaultSession?.id : null });
+  const id = 't_preview_' + data.sent.length;
+  const from = { id: sender.id, user: sender.user, name: sender.name };
+  const tell: Tell = { id, from, kind, person: account.name, createdAt: now(), updatedAt: now(),
+    status: session ? 'delivered' : 'queued', to: session && { id: session.id, name: session.name },
+    messageId: session ? 'm_' + id : null, reason: session ? 'sent to ' + session.name + ': ' + reason : 'Waiting for a session' };
+  data.sent.unshift(tell);
+  return tell;
+}
+
+function examples() {
+  if (current.active !== 'northstar') return [];
+  const source = current.sessions[0]!;
+  return [
+    { label: 'Auth fix', body: 'The sign-in redirect is fixed.' },
+    { label: 'Deployment', body: 'The deployment workers are ready.' },
+    { label: 'No clear topic', body: 'Thanks for the update!' },
+  ].map(({ label, body }) => ({ label, body, run: () => simulateTell('Adam', body, 'note', source) }));
+}
+
 let started: string | null = now();
 let login = false;
 function service() {
@@ -69,12 +142,68 @@ function service() {
   return {
     running: !!started, login, since: started, workspace: current.active, state: state as 'online' | 'offline' | 'stopped' | 'hub-stopped',
     checkedAt: started && now(), retryAt: null, pending: current.online && started ? routing(current).pending.length : 0,
+    tasks: board().incoming.filter(t => !t.laterUntil && ['proposed', 'ready'].includes(t.status)).length,
   };
 }
 const codes = new Map<string, { name: string; id: string }>();
+const pendingChoice = new Set([current]);
 const simulate: RequestAction = async action => {
   const result: Result = { state: current };
   switch (action.type) {
+    case 'decisions': return { decisions: {
+      enabled: true, keyReplaced: false, items: pendingChoice.has(current) ? [{ proof: 'sample', message: {
+        id: 'm_sample', seq: 1, thread: 'm_sample', replyTo: null, kind: 'decision', auto: false, routed: true, createdAt: now(),
+        from: { id: 's_5', name: 'adam/accounts', user: 'adam', agent: 'claude-code' }, to: '@vishvah/api',
+        body: 'Should we switch to cursor pagination before launch or keep offset for this release?',
+      } }] : [],
+    } };
+    case 'answerDecision':
+      if (action.id !== 'm_sample' || !pendingChoice.delete(current)) throw new Error('Already answered.');
+      return { changed: true };
+    case 'tasks': return action.localOnly ? { grants: board().grants } : { tasks: board() };
+    case 'propose': {
+      const name = resolvePerson(action.person || '', [...new Set(current.sessions.map(s => s.user))]
+        .map(name => ({ name, displayName: null, createdAt: now() })));
+      if (!name || name === 'ambiguous' || name.name === current.user) throw new Error('Try Adam or Maya in northstar.');
+      const task: Task = { id: 'k_' + action.requestId, from: { id: 's_human', user: current.user, name: current.user + '/human' },
+        to: { user: name.name, session: null }, kind: action.kind, title: action.title, body: action.body,
+        status: 'proposed', reason: 'Waiting for ' + name.name, edited: false, revision: 1, result: null,
+        createdAt: now(), updatedAt: now(), expiresAt: new Date(Date.now() + 7 * 86400000).toISOString() };
+      board().sent.unshift(task);
+      return { task };
+    }
+    case 'revokeTaskGrant':
+      board().grants = board().grants.filter(g => g.id !== action.grant);
+      return { changed: true };
+    case 'cancelTask': {
+      const task = board().sent.find(t => t.id === action.id)!;
+      task.status = 'cancelled';
+      task.body = null;
+      task.reason = 'Withdrawn by you';
+      return { changed: true };
+    }
+    case 'laterTask': case 'runTask': case 'declineTask': case 'releaseTask': {
+      const task = board().incoming.find(t => t.id === action.id)!;
+      task.revision++;
+      task.laterUntil = null;
+      if (action.type === 'laterTask') task.laterUntil = new Date(Date.now() + 3600_000).toISOString();
+      if (action.type === 'declineTask') Object.assign(task, { status: 'declined', reason: action.reason || 'Declined', result: null, body: null, instructions: null });
+      if (action.type === 'releaseTask') Object.assign(task, { status: 'released', reason: 'Shared with ' + task.from.name });
+      if (action.type === 'runTask') {
+        const session = board().sessions.find(s => s.id === action.session)!;
+        task.to.session = session;
+        task.status = 'ready';
+        task.reason = 'Review before sending';
+        task.instructions = action.instructions;
+        task.resultHash = 'sample';
+        task.result = task.kind === 'review'
+          ? { kind: 'review', summary: 'Webhook retries can send two receipts', body: 'A second delivery queues another email. Store the event ID before queuing the receipt and skip IDs already processed.' }
+          : { kind: 'tests', summary: 'Proposed regression test', body: 'it("redirects expired sign-in links", () => {\n  expect(redirect(expiredLink)).toBe("/login");\n});' };
+        if (action.remember) board().grants.push({ id: task.id, kind: task.kind, session: session.id, name: session.name,
+          engine: action.engine, sender: task.from.user, files: ['orders.ts'], expires: new Date(Date.now() + 3600_000).toISOString(), remaining: 3 });
+      }
+      return { changed: true };
+    }
     case 'service': return { service: service(), revision: current.revision };
     case 'login': login = action.enabled; break;
     case 'background': started = action.enabled ? now() : null; break;
@@ -93,26 +222,7 @@ const simulate: RequestAction = async action => {
       if (target) data.pending = data.pending.filter(item => !item.eligible.includes(target.id));
       return { changed: true };
     }
-    case 'tell': {
-      const data = routing(current);
-      const names = new Set([current.user, ...current.sessions.map(s => s.user)]);
-      const account = resolvePerson(action.person, [...names].map(name => ({ name, createdAt: now(), displayName: null })));
-      if (!account || account === 'ambiguous') throw new Error('Choose someone in this preview workspace. Try Adam or Maya in northstar.');
-      const from = { id: 's_human', user: current.user, name: current.user + '/human' };
-      const sender: Session = { ...from, agent: 'human', repo: null, dir: null, host: null, branch: null,
-        work: null, status: 'online', summary: null, createdAt: now(), lastSeenAt: now() };
-      const candidates = current.sessions.filter(s => s.user === account.name).map(s => ({
-        ...s, work: current.shareWork && (s.user !== current.user || device.shareWork) ? s.work : null,
-      }));
-      const { session, reason } = chooseRoute({ sender, candidates, body: action.body,
-        defaultSessionId: data.settings.defaultSession?.id });
-      const id = 't_preview_' + data.sent.length;
-      const tell: Tell = { id, from, kind: action.kind ?? 'note', person: account.name, createdAt: now(), updatedAt: now(),
-        status: session ? 'delivered' : 'queued', to: session && { id: session.id, name: session.name },
-        messageId: session ? 'm_' + id : null, reason: session ? session.name + ' · ' + reason : 'Waiting for a session' };
-      data.sent.unshift(tell);
-      return { tell };
-    }
+    case 'tell': return { tell: simulateTell(action.person, action.body, action.kind) };
     case 'create': current = make(action.workspace, action.user, true, action.network, action.shareWork); break;
     case 'join': {
       const demo = action.link === 'https://lattice.example/#join=sample';
@@ -176,4 +286,4 @@ const simulate: RequestAction = async action => {
   };
   return result;
 };
-void showDesktop(simulate, true);
+void showDesktop(simulate, examples, location.hash === '#tasks' ? 'tasks' : 'overview');

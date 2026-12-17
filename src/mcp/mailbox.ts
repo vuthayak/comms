@@ -37,11 +37,27 @@ export class Mailbox {
   private readonly readAhead = new Map<string, number>();
   private lastEvent = 0;
   private started = false;
+  private lifetime: AbortSignal;
   private pending: Promise<void> = Promise.resolve();
 
-  constructor(context: AdapterContext, adapter: AgentAdapter) {
+  constructor(context: AdapterContext, adapter: AgentAdapter, signal: AbortSignal = new AbortController().signal) {
     this.context = context;
     this.adapter = adapter;
+    this.lifetime = signal;
+  }
+
+  get signal(): AbortSignal { return this.lifetime; }
+
+  /** A multiplexed client identifies each tool call separately. Never
+   * reconsume its proof or send a prompt to a different conversation. */
+  get dedicated() { return !this.adapter.sessionFromRequest; }
+
+  async assertCurrent(): Promise<void> {
+    this.signal.throwIfAborted();
+    if (this.adapter.watchSession && this.context.key !== await this.adapter.sessionKey()) {
+      throw new Error('Conversation changed. Retry in the current conversation.');
+    }
+    this.signal.throwIfAborted();
   }
 
   private serialize(task: () => Promise<void>): Promise<void> {
@@ -60,6 +76,7 @@ export class Mailbox {
   }
 
   async start(signal: AbortSignal): Promise<void> {
+    this.lifetime = signal;
     const { client, session, log } = this.context;
     if (!this.started) {
       await this.adapter.start?.(this.context);
@@ -106,6 +123,7 @@ export class Mailbox {
     const { client, session } = this.context;
     const unread = messages.filter((m) => !m.readAt);
     if (!unread.length) return;
+    await this.assertCurrent();
     await client.ack(session.id, { ids: unread.map((m) => m.id) });
     for (const message of unread) {
       this.unread.delete(message.id);

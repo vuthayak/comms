@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { renderPeerMessage, type AdapterContext } from '../src/adapter.ts';
 import { runBridge } from '../src/adapters/codex/bridge.ts';
-import { codexForkRunner } from '../src/adapters/codex/fork.ts';
+import { codexForkRunner, DISABLED_CODEX_FEATURES } from '../src/adapters/codex/fork.ts';
 import { codexAdapter, codexKey } from '../src/adapters/codex/index.ts';
 import { CodexConnection } from '../src/adapters/codex/rpc.ts';
 import { agentFixture } from './agent-fixture.ts';
@@ -34,7 +34,7 @@ async function setup() {
   const outputs: string[] = [];
   const confirmed = new Set<string>();
   const logs: string[] = [];
-  const fork = { network: false, provider: 'offline', mcp: 'disabled', mode: 'answer' };
+  const fork = { network: false, provider: 'offline', mcp: 'disabled', mode: 'answer', enabled: '', omitted: '' };
   let bridge: Promise<void> | undefined;
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(path, resolve));
 
@@ -65,7 +65,18 @@ async function setup() {
           model: 'parent-model', modelProvider: fork.provider,
           sandbox: { type: 'readOnly', networkAccess: fork.network }, approvalPolicy: 'never',
         });
-        case 'mcpServerStatus/list': return reply({ data: [{ runtimeStatus: fork.mcp }], nextCursor: null });
+        case 'experimentalFeature/list': {
+          const flags = [...DISABLED_CODEX_FEATURES, 'skip_host_skill_discovery'].filter(name => name !== fork.omitted)
+            .map(name => ({ name, enabled: name === 'unified_exec' || name === 'skip_host_skill_discovery' || name === fork.enabled }));
+          return reply(params.cursor
+            ? { data: flags.slice(5), nextCursor: null }
+            : { data: flags.slice(0, 5), nextCursor: 'next' });
+        }
+        case 'mcpServerStatus/list':
+          if (fork.mode === 'early-input') {
+            socket.send(JSON.stringify({ method: 'item/tool/requestUserInput', id: 9001, params: { threadId: 'copy' } }));
+          }
+          return reply({ data: [{ runtimeStatus: fork.mcp }], nextCursor: null });
         case 'turn/interrupt':
         case 'thread/unsubscribe': return reply({});
         case 'turn/start':
@@ -129,18 +140,18 @@ it.skipIf(process.platform === 'win32')('batches directed backlog and confirms i
   const { client, other, peer, calls, outputs, confirmed } = f;
   const session = await client.registerSession({ key: codexKey('root'), agent: 'codex' });
   await client.closeSession(session.id);
-  const send = (body: string, kind: 'note' | 'request' | 'question', to = session.id) =>
+  const send = (body: string, kind: 'note' | 'question', to = session.id) =>
     other.send({ body, kind, to, from: peer.id });
   const first = await send('first', 'question');
   const note = await send('quiet', 'note');
-  const second = await send('second', 'request');
+  const second = await send('second', 'question');
   const bridge = f.start();
   await vi.waitFor(() => expect(outputs).toHaveLength(1));
   expect(outputs[0]).toBe([first.message, second.message].map(renderPeerMessage).join('\n\n'));
   expect((await client.listSessions({ user: 'ann' })).map((s) => s.id)).toEqual([session.id]);
   const group = await send('group', 'question', '@ann');
-  const everyone = await send('all', 'request', '*');
-  const next = await send('next', 'request');
+  const everyone = await send('all', 'question', '*');
+  const next = await send('next', 'question');
   await vi.waitFor(() => expect(outputs).toHaveLength(2));
   expect(outputs[1]).toBe(renderPeerMessage(next.message));
   for (const call of calls.filter((c) => c.method === 'turn/start')) {
@@ -189,17 +200,27 @@ it('uses an isolated copy, ignores unrelated events and takes only its final ans
   const params = (type: string) => f.calls.find((c) => c.method === type)?.params;
   expect(params('thread/fork')).toMatchObject({
     threadId: 'root', ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',
-    model: 'parent-model', modelProvider: 'offline',
-    config: { 'features.hooks': false, 'features.shell_tool': false, web_search: 'disabled',
-      'mcp_servers.comms.enabled': false, 'mcp_servers.other.enabled': false },
+    model: 'parent-model', modelProvider: 'offline', runtimeWorkspaceRoots: [],
+    config: {
+      ...Object.fromEntries(DISABLED_CODEX_FEATURES.map(name => ['features.' + name, false])),
+      'features.skip_host_skill_discovery': true, project_doc_max_bytes: 0, web_search: 'disabled',
+      'mcp_servers.comms.enabled': false, 'mcp_servers.other.enabled': false,
+    },
   });
+  expect(f.calls.filter(c => c.method === 'experimentalFeature/list').map(c => c.params)).toEqual([
+    { threadId: 'copy', cursor: null }, { threadId: 'copy', cursor: 'next' },
+  ]);
   expect(params('turn/start')).toMatchObject({ threadId: 'copy', environments: [],
+    collaborationMode: { mode: 'default', settings: { model: 'parent-model' } },
     approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
   expect(params('thread/unsubscribe')).toEqual({ threadId: 'copy' });
   expect(params('turn/interrupt')).toBeUndefined();
 });
 
-it.each([{ network: true }, { provider: 'different' }, { mcp: 'running' }])('fails closed before sending the question if isolation changes (%j)', async (overrides) => {
+it.each([
+  { network: true }, { provider: 'different' }, { mcp: 'running' }, { enabled: 'shell_tool' },
+  { enabled: 'browser_use' }, { enabled: 'workspace_dependencies' }, { omitted: 'shell_tool' }, { mode: 'early-input' },
+])('fails closed before sending the question if isolation changes (%j)', async (overrides) => {
   Object.assign(f.fork, overrides);
   await expect(runCopy()).rejects.toThrow();
   expect(f.calls.some((c) => c.method === 'turn/start')).toBe(false);
@@ -224,19 +245,21 @@ it('interrupts only the copied turn on cancellation and releases the subscriptio
   expect(f.calls.find((c) => c.method === 'thread/unsubscribe')?.params.threadId).toBe('copy');
 });
 
-it('never batches an automatic question into the parent, even with other requests on either side', async () => {
+it('never batches an automatic question into the parent, even with replies on either side', async () => {
   const { client, other, peer, outputs } = f;
   const session = await client.registerSession({ key: codexKey('root'), agent: 'codex' });
   await client.setPolicy({ receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: true, from: ['jay'] } });
-  const send = (body: string, kind: 'question' | 'request') => other.send({ from: peer.id, to: session.id, kind, body });
-  await send('first request', 'request');
-  const q = await send('private question', 'question');
-  await send('last request', 'request');
+  const { message } = await client.send({ from: session.id, to: peer.id, body: 'Any updates?' });
+  await other.ack(peer.id, { ids: [message.id] });
+  const reply = (body: string) => other.send({ from: peer.id, replyTo: message.id, body });
+  await reply('first reply');
+  const q = await other.send({ from: peer.id, to: session.id, kind: 'question', body: 'private question' });
+  await reply('last reply');
   const bridge = f.start();
   await vi.waitFor(async () => expect((await other.inbox(peer.id)).messages[0]?.replyTo).toBe(q.message.id), { timeout: 3000 });
   expect(outputs).toHaveLength(1);
-  expect(outputs[0]).toContain('first request');
-  expect(outputs[0]).toContain('last request');
+  expect(outputs[0]).toContain('first reply');
+  expect(outputs[0]).toContain('last reply');
   expect(outputs[0]).not.toContain('private question');
   expect((await client.listSessions({ user: 'ann' }))).toHaveLength(1);
   f.abort.abort();

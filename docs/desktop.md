@@ -6,7 +6,7 @@ Codex or Cursor. The CLI uses the same logins and settings.
 
 ## Try the interface offline
 
-[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.2.0/comms-preview.html)
+[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.3.0/comms-preview.html)
 or run `npm run preview` in a source checkout with dependencies installed.
 Open `comms-preview.html` in a browser. Everything runs in memory in that
 file. It uses sample data, makes no network requests and leaves agent settings
@@ -14,6 +14,9 @@ and real workspaces untouched.
 
 - **Setup** shows the first screen a new user sees. Create a workspace or
   choose **Join workspace** and **Use sample invite**.
+- Try **Auth fix**, **Deployment** and **No clear
+  topic** under the map. Each sends a different sample note from
+  `vishvah/api` to Adam. Watch which session lights up or where the note waits.
 - In **Overview**, choose **My sessions**. Open `vishvah/web` from the map,
   set **Requests from** to **Nobody** and save. Then open `vishvah/review`.
   Both use Cursor in the checkout repository, with independent permissions.
@@ -24,10 +27,28 @@ and real workspaces untouched.
   Use Maya’s waiting question to try assigning or dismissing a message.
 - In **Invitations**, create a link, copy it and join from the same preview
   with a different handle. Switch back to the owner to see the used invitation.
+- Open **Routing → Decisions**. Read Adam’s pagination request, type a
+  decision and review the exact wording. Cancel to leave it pending or
+  send the sample answer and reopen the list.
+- Open **Tasks → Review task** on Maya’s webhook
+  request. Change the instructions, approve the sample and open **Review
+  draft**. No files, accounts or model calls are needed. **New task** lets
+  you try the requester’s side.
 - Try **Permissions**, **Agents** and **Hub settings**. Choose **Reset** or
   reload the file to restore the sample team.
 
 ## Manage routing
+
+Choose **New message** in Overview and enter a name. The lines stay still
+until comms receives a routing receipt. A check marks delivery to a session’s
+inbox. An amber clock means the hub is holding the message for the recipient.
+With reduced motion enabled, the same indicators appear without animation.
+
+The visible map checks your account’s ten most recent outgoing receipts
+every five seconds and highlights the latest change. It never loads message
+bodies or other people’s receipts. To revisit a route, open **Routing**,
+find the receipt under **Sent by you** and choose **Show on map**. Replaying
+a route sends nothing.
 
 Open **Routing** to choose a session for waiting messages or review your
 sent receipts. Only sessions permitted to receive that message appear in
@@ -40,6 +61,11 @@ The local controls send as your CLI identity. Check replies with
 `comms inbox`. The hub dashboard uses its own browser address and shows
 routing under **Messages → Routing**. Both surfaces use your hub login
 and apply the same policy checks. The queue is loaded only when opened.
+
+For a personal choice, select **Decision** as the message type. To answer,
+open **Routing → Decisions** in the local controls or run `comms decide`.
+This uses a separate approval key on your device. The hub dashboard can
+show the conversation but cannot submit your [decision](guide.md#asking-for-a-decision).
 
 ## Open the real controls
 
@@ -135,7 +161,7 @@ This writes `release/Comms.app` and `release/Comms-mac-<arch>.zip`.
 The test unpacks the archive, checks the signature, version and minimum
 macOS target, then runs the launcher in a disposable home. The launcher
 targets the same macOS version as its bundled runtime. The Apple silicon
-build for v0.2.0 targets macOS 13.5 and later.
+build for v0.3.0 targets macOS 13.5 and later.
 
 The app uses ad hoc signing. It has no Developer ID signature or Apple
 notarization, so macOS may block downloaded copies. Keep system security
@@ -239,10 +265,17 @@ use the same login.
 
 Mail waits for an inbox check. Cursor has no automatic answers or background
 heartbeat. The session appears offline about 90 seconds after its last
-activity with the hub and returns on the next comms call.
+activity with the hub and returns on the next comms call. In the source
+build, Cursor and Claude Desktop Chat can get a short reminder with a
+session lookup, status update or `whoami`. The reminder never includes
+the peer’s words. Ask your agent to read the inbox when convenient.
 
 ### Settings and troubleshooting
 
+- **Tasks** shows work proposed by teammates. You can also use
+  [`comms review`](tasks.md#review-in-your-terminal) without opening a browser. Enable approvals on one
+  trusted device to choose the inputs and review drafts. Tasks can be
+  proposed from the hub dashboard too. [Task controls and privacy](tasks.md)
 - **Agents** manages user-level registrations on this computer across
   workspaces. Use the CLI for project scope and advanced options. For
   Codex live delivery and automatic answers, see [comms codex](codex.md).
@@ -250,7 +283,9 @@ activity with the hub and returns on the next comms call.
   answers. Click one of your sessions in **Overview** to change any of these
   settings separately. A shield marks sessions with custom permissions.
   Choose **Use defaults** and save to follow all of your defaults again.
-  Automatic answers start off. **This computer** can
+  Automatic answers start off. **Answer questions routed by name** extends
+  your direct setting to eligible routed questions and follow-ups. A copy
+  can see the conversation and spend model credits. **This computer** can
   block work sharing or automatic answers across workspaces. A device
   switch alone never grants permission to answer.
 - **Share work context** starts off. Owners can enable changed paths and

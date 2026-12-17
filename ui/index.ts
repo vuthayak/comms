@@ -1,10 +1,12 @@
 import {
-  ArrowRight, ChevronDown, Eye, EyeOff, ListFilter, LockKeyhole,
+  ArrowRight, ChevronDown, Eye, EyeOff, ListFilter, LockKeyhole, ClipboardList,
   LogOut, MessagesSquare, MonitorUp, PanelsTopLeft, PenLine, Plus, RefreshCw, Route, Search,
   Server, Settings2, ShieldCheck, UserPlus, UsersRound,
 } from 'lucide';
 import { HubClient, HubRequestError } from '../src/client.ts';
-import type { Message, Session, User } from '../src/protocol.ts';
+import type { Message, Session, Tell, User } from '../src/protocol.ts';
+import { routeActivity } from './activity.ts';
+import { enter } from './motion.ts';
 import { dialog, dismiss, errorText } from './dialog.ts';
 import { agentName, avatar, button, byId, dropdown, el, icon, toast } from './elements.ts';
 import { empty, emptyHub, messageList, recipient, sessionList, userList } from './listing.ts';
@@ -49,7 +51,7 @@ function logout(message = '') {
   dismiss();
   toast('');
   app.hidden = true;
-  for (const id of ['listing', 'map', 'actions', 'filters', 'profile', 'account-actions', 'identity', 'foot', 'health']) byId(id).replaceChildren();
+  for (const id of ['listing', 'map', 'activity', 'actions', 'filters', 'profile', 'account-actions', 'identity', 'foot', 'health']) byId(id).replaceChildren();
   input.value = '';
   token.value = '';
   setVisible(false);
@@ -128,6 +130,7 @@ class Dashboard {
   private status = '';
   private currentPage = 1;
   private mapKey = '';
+  private activity = routeActivity(byId('map'));
   private lastSync = 0;
   private renderKey = '';
   private fetching = 0;
@@ -151,6 +154,7 @@ class Dashboard {
     };
     byId('account-actions').replaceChildren(...[
       user && menu('Routing', Route, () => this.panels.routing()),
+      user && menu('Tasks', ClipboardList, () => this.panels.tasks()),
       user && menu('Permissions', ShieldCheck, () => void this.panels.permissions()),
       this.manages && menu('Invitations', UserPlus, () => void this.panels.invitations()),
       this.manages && menu('Hub settings', Settings2, () => void this.panels.hubSettings()),
@@ -166,13 +170,14 @@ class Dashboard {
 
   setup = () => this.panels.setup();
 
-  filter = (page: Page, query: string) => {
+  filter = (page: Page, query: string, receipt?: Tell) => {
     if (page !== this.page) history.pushState(null, '', '#' + page);
-    this.show(query);
+    this.show(query, receipt);
   };
 
-  show(query = '') {
+  show(query = '', receipt?: Tell) {
     const hash = location.hash.slice(1);
+    const previous = this.page;
     this.page = hash === 'messages' || (hash === 'users' && !this.user) ? hash : 'sessions';
     this.kind = this.status = this.mapKey = this.renderKey = '';
     this.currentPage = 1;
@@ -203,13 +208,19 @@ class Dashboard {
     input.setAttribute('aria-label', 'Search ' + title.toLowerCase());
     byId('map').hidden = true;
     byId('map').replaceChildren();
+    this.activity = routeActivity(this.page === 'sessions' ? byId('map') : undefined);
+    byId('activity').replaceChildren(this.activity.view);
+    if (previous !== this.page) enter(byId('main'));
     byId('listing').replaceChildren(el('div', 'loading', 'Loading ' + title.toLowerCase() + '…'));
     byId('toolbar').hidden = true;
     byId('filters').replaceChildren();
     byId('foot').replaceChildren();
     byId('updated').textContent = '';
     window.scrollTo(0, 0);
-    void this.refresh();
+    const activity = this.activity;
+    void this.refresh().then(() => {
+      if (receipt && this.current() && activity === this.activity) activity.show(receipt);
+    });
   }
 
   async refresh() {
@@ -217,11 +228,12 @@ class Dashboard {
     window.clearTimeout(timer);
     refreshButton.disabled = true;
     try {
-      const [sessions, messages, users] = await Promise.all([
+      const [sessions, messages, users, receipts] = await Promise.all([
         this.user ? this.client.listSessions({ all: true }) : this.client.adminListSessions(),
         this.page !== 'messages' ? [] : this.user ? this.client.myMessages(200)
           : this.client.adminMessages({ recent: true, limit: 200 }).then(r => r.messages),
         this.page === 'users' ? this.client.adminListUsers() : [],
+        this.page === 'sessions' && this.user ? this.client.tells(10).catch(() => undefined) : undefined,
       ]);
       if (!this.current() || request !== this.fetching) return;
       // Keep nodes stable across heartbeats, even if timestamps change.
@@ -241,6 +253,7 @@ class Dashboard {
       byId('updated').textContent = 'Updated just now';
       this.filters();
       this.render();
+      this.activity.sync(receipts);
     } catch (reason) {
       if (!this.current() || request !== this.fetching) return;
       if (reason instanceof HubRequestError && [401, 403].includes(reason.status)) {
@@ -267,7 +280,7 @@ class Dashboard {
   private filters() {
     const box = byId('filters');
     const agents = [...new Set(this.sessions.map(s => s.agent))].sort();
-    const kinds = this.page === 'sessions' ? agents : ['note', 'question', 'request', 'reply'];
+    const kinds = this.page === 'sessions' ? agents : ['note', 'question', 'decision', 'request', 'reply'];
     const key = JSON.stringify(kinds);
     if (box.childElementCount && box.dataset.key === key) return;
     box.dataset.key = key;
@@ -329,7 +342,8 @@ class Dashboard {
       if (this.mapKey !== signature) {
         this.mapKey = signature;
         const open = (s: Session) => panels.session(this.sessions.find(row => row.id === s.id) || s);
-        map.replaceChildren(network(mapped, open, () => panels.map(mapped)));
+        map.replaceChildren(network(mapped, open, () => panels.map(mapped), this.user?.name));
+        this.activity.repaint();
       }
     }
     byId('title').querySelector('.count')!.textContent = String(items.length);

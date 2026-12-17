@@ -34,6 +34,8 @@ it('wakes only for a question, reply or request addressed to one session', () =>
     expect(wakesCodex({ kind, to: '@ann' })).toBe(false);
     expect(wakesCodex({ kind, to: '@ann/codex' })).toBe(false);
     expect(wakesCodex({ kind, to: 's_123', routed: true })).toBe(false);
+    expect(wakesCodex({ kind, to: 's_123', passive: true })).toBe(false);
+    expect(wakesCodex({ kind, to: 's_123', background: true })).toBe(false);
   }
 });
 
@@ -131,7 +133,7 @@ describe('Codex hooks', () => {
     const { client, other, peer } = fixture;
     await hook('SessionStart', 0);
     const [self] = await client.listSessions({ user: 'ann' });
-    const send = () => other.send({ from: peer.id, to: self!.id, body: 'new' });
+    const send = () => other.send({ from: peer.id, to: self!.id, kind: 'question', body: 'new' });
     const first = await send();
     expect(await hook('PostToolUse', 50)).toEqual(quiet);
     expect(await hook('PostToolUse', 3100)).toEqual(hint('PostToolUse'));
@@ -139,6 +141,32 @@ describe('Codex hooks', () => {
     await send();
     expect(await hook('PostToolUse', 6200)).toEqual(hint('PostToolUse'));
     expect(await hook('PostToolUse', 9300)).toEqual(quiet);
+    expect(await hook('UserPromptSubmit', 9400)).toEqual(quiet);
+  });
+
+  it('keeps notes, broadcasts, passive replies and task notices quiet until a prompt, once per session start', async () => {
+    const { client, other, peer, hub } = fixture;
+    await hook('SessionStart', 0);
+    const [self] = await client.listSessions({ user: 'ann' });
+    const { message } = await client.tell({ from: self!.id, person: 'jay', body: 'For later' });
+    const { message: reply } = await other.send({ from: peer.id, replyTo: message!.id, body: 'A quiet reply' });
+    expect(reply).toMatchObject({ kind: 'reply', passive: true });
+    await other.send({ from: peer.id, to: self!.id, kind: 'note', body: 'FYI' });
+    await other.send({ from: peer.id, to: '*', kind: 'question', body: 'Anyone?' });
+    await other.send({ from: peer.id, to: '@ann', kind: 'question', body: 'Any session?' });
+    hub.store.addMessage({
+      from: hub.store.hubSender()!, to: self!.name, recipients: [hub.store.getSession(self!.id)!],
+      kind: 'note', body: 'Task k_123 is ready for you.', auto: true, task: 'k_123', replyTo: null,
+    });
+    expect(await hook('PostToolUse', 3100)).toEqual(quiet);
+    expect(await hook('UserPromptSubmit', 3200)).toEqual(hint('UserPromptSubmit'));
+    expect(await hook('UserPromptSubmit', 3300)).toEqual(quiet);
+    // Resuming a conversation can run SessionStart without an intervening SessionEnd.
+    expect(await hook('SessionStart', 3400)).toEqual(hint('SessionStart'));
+    expect(await hook('UserPromptSubmit', 3500)).toEqual(quiet);
+    expect((await client.inbox(self!.id)).messages).toHaveLength(5);
+    await client.ack(self!.id, { ids: [reply.id] });
+    expect(await hook('UserPromptSubmit', 3600)).toEqual(quiet);
   });
 
   it('leaves routed tells for the next prompt or session start without marking them read', async () => {
@@ -148,6 +176,7 @@ describe('Codex hooks', () => {
     expect(message?.routed).toBe(true);
     expect(await hook('PostToolUse', 3100)).toEqual(quiet);
     expect(await hook('UserPromptSubmit', 3200)).toEqual(hint('UserPromptSubmit'));
+    expect(await hook('UserPromptSubmit', 3300)).toEqual(quiet);
     expect(await hook('PostToolUse', 6400)).toEqual(quiet);
     await hook('SessionEnd', 6500);
     expect(await hook('SessionStart', 6600)).toEqual(hint('SessionStart'));
@@ -159,7 +188,7 @@ describe('Codex hooks', () => {
     const { client, other, peer } = fixture;
     await hook('SessionStart', 0);
     const [self] = await client.listSessions({ user: 'ann' });
-    const tell = () => other.tell({ from: peer.id, person: 'ann', kind: 'request', body: 'For later' });
+    const tell = () => other.tell({ from: peer.id, person: 'ann', kind: 'question', body: 'For later' });
     await tell();
     const direct = await other.send({ from: peer.id, to: self!.id, kind: 'question', body: 'Direct' });
     expect(await hook('PostToolUse', 3100)).toEqual(hint('PostToolUse'));
@@ -185,7 +214,7 @@ describe('Codex hooks', () => {
   it('discards a delayed background check after a newer check or SessionEnd', async () => {
     await hook('SessionStart', 0);
     const [self] = await fixture.client.listSessions({ user: 'ann' });
-    await fixture.other.send({ from: fixture.peer.id, to: self!.id, body: 'new' });
+    await fixture.other.send({ from: fixture.peer.id, to: self!.id, kind: 'question', body: 'new' });
     for (const event of ['UserPromptSubmit', 'SessionEnd']) {
       const { promise: release, resolve } = Promise.withResolvers<void>();
       const realFetch = globalThis.fetch;
@@ -234,6 +263,7 @@ describe('Codex hooks', () => {
     expect(await hook('SessionStart', 0, { session_id: 'a/b' })).toEqual(quiet);
     expect(await hook('Stop', 0)).toEqual(quiet);
     const text = JSON.stringify({ session_id: 'thr_0', cwd: fixture.home });
+    expect(await runCodexHook('SessionStart', text, { env: { ...fixture.env, COMMS_FORK: '1' } })).toEqual(quiet);
     for (const token of ['', 'bogus']) {
       expect(await runCodexHook('SessionStart', text, { env: { ...fixture.env, COMMS_TOKEN: token } })).toEqual(quiet);
     }

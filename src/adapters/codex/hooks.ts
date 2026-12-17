@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { TOOL_READ_INBOX } from '../../adapter.ts';
+import { shouldWakeSession, TOOL_READ_INBOX } from '../../adapter.ts';
+import { reviewHint, reviewSignal } from '../../attention.ts';
 import { HubClient } from '../../client.ts';
+import { wantsAutoAnswer } from '../../fork.ts';
 import { commsHome, loadConfig } from '../../config.ts';
 import { sessionInfo } from '../../mcp/session.ts';
 import { codexKey } from './index.ts';
@@ -17,6 +19,8 @@ interface HookState {
   checkedAt: number;
   scannedThrough: number;
   hintedThrough: number;
+  returnedThrough?: number;
+  reviewVersion?: string;
 }
 
 function readState(path: string): HookState | undefined {
@@ -43,6 +47,7 @@ export async function runCodexHook(
     if (input.agent_id || (input.hook_event_name && input.hook_event_name !== event)) return quiet;
     const key = codexKey(input.session_id);
     const env = options.env ?? process.env;
+    if (env.COMMS_FORK) return quiet;
     const config = loadConfig(env);
     if (!config) return quiet;
     const hash = createHash('sha256').update(JSON.stringify([config.url, config.token, key])).digest('hex');
@@ -67,11 +72,16 @@ export async function runCodexHook(
       : (await client.registerSession({
         ...await sessionInfo(typeof input.cwd === 'string' ? input.cwd : process.cwd()), key, agent: 'codex',
       })).id;
-    const { unread } = await client.heartbeat(id);
+    const midTurn = event === 'PostToolUse';
+    const { unread, attention } = await client.heartbeat(id, { attention: !midTurn });
     // Scan one small page of new arrivals per check. Moving past routed
     // tells lets a later direct question surface even if nobody reads them.
     const after = previous?.id === id ? previous.scannedThrough ?? 0 : 0;
-    const page = unread ? await client.inbox(id, { after, limit: 16 }) : undefined;
+    // New hubs provide a single high-water mark across the whole inbox,
+    // excluding questions currently reserved for a background copy.
+    const mailSeq = attention?.mailSeq;
+    const returnedSeq = attention?.returnedSeq ?? 0;
+    const page = unread && mailSeq === undefined ? await client.inbox(id, { after, limit: 16 }) : undefined;
     // Background hooks can complete out of order. Never replace a newer
     // check, resurrect closed state or repeat a concurrent inbox reminder.
     const latest = readState(path);
@@ -80,13 +90,20 @@ export async function runCodexHook(
     const prior = latest?.id === id ? latest : undefined;
     const seen = prior?.scannedThrough ?? 0;
     const hinted = prior?.hintedThrough ?? 0;
-    const scannedThrough = Math.max(seen, page?.cursor ?? 0);
+    const scannedThrough = Math.max(seen, mailSeq ?? page?.cursor ?? 0);
     // Routed mail stays quiet mid-turn, including when an older direct
     // message is still unread. A new prompt or session can mention either.
-    const hint = event === 'PostToolUse'
-      ? page?.messages.some((m) => !m.routed && m.seq > seen)
-      : unread > 0 && (!concurrent || scannedThrough > hinted);
-    const state: HookState = { id, checkedAt: now, scannedThrough, hintedThrough: hint ? scannedThrough : hinted };
+    const review = reviewSignal(attention);
+    const fresh = event === 'SessionStart';
+    const reviewText = !midTurn && (fresh || review?.version !== prior?.reviewVersion) ? reviewHint(review) : '';
+    const returned = prior?.returnedThrough ?? 0;
+    const visible = mailSeq ?? scannedThrough;
+    const hint = midTurn
+      ? page?.messages.some(m => m.seq > seen && shouldWakeSession(m) && !wantsAutoAnswer(m, env))
+      : unread > 0 && visible > 0 && ((fresh && !concurrent) || visible > hinted || returnedSeq > returned);
+    const state: HookState = { id, checkedAt: now, scannedThrough, hintedThrough: hint ? Math.max(visible, hinted) : hinted,
+      returnedThrough: Math.max(returned, returnedSeq),
+      reviewVersion: midTurn ? prior?.reviewVersion : review?.version };
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const temp = path + '.' + randomUUID() + '.tmp';
     try {
@@ -95,9 +112,10 @@ export async function runCodexHook(
     } finally {
       rmSync(temp, { force: true });
     }
-    if (!hint) return quiet;
+    if (!hint && !reviewText) return quiet;
+    const additionalContext = [hint && INBOX_HINT, reviewText].filter(Boolean).join(' ');
     return {
-      stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: INBOX_HINT } }),
+      stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext } }),
       exitCode: 0,
     };
   } catch {

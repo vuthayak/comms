@@ -35,6 +35,21 @@ import {
   ROUTING_LIMITS,
   SetRoutingSettingsRequestSchema,
   TellRequestSchema,
+  TASK_LIMITS,
+  TaskStatusSchema,
+  CreateTaskRequestSchema,
+  CancelTaskRequestSchema,
+  ApproveTaskRequestSchema,
+  DeclineTaskRequestSchema,
+  LaterTaskRequestSchema,
+  RetryTaskRequestSchema,
+  ReleaseTaskRequestSchema,
+  ClaimTaskRequestSchema,
+  RenewTaskRequestSchema,
+  CompleteTaskRequestSchema,
+  FailTaskRequestSchema,
+  AnswerDecisionRequestSchema,
+  hasHiddenText,
 } from '../protocol.ts';
 import type {
   AckResponse,
@@ -73,6 +88,19 @@ import type {
   Tell,
   TellKind,
   TellResponse,
+  Task,
+  OwnerTask,
+  TaskResult,
+  CreateTaskResponse,
+  ListTasksResponse,
+  OwnerTaskResponse,
+  ListOwnerTasksResponse,
+  ClaimTaskResponse,
+  RenewTaskResponse,
+  OwnerKeyResponse,
+  FailTaskRequest,
+  AttentionResponse,
+  ListDecisionsResponse, DecisionResponse,
 } from '../protocol.ts';
 import { Bus } from './bus.ts';
 import { dashboardAssets } from './dashboard.ts';
@@ -80,8 +108,8 @@ import { findSessions } from './find.ts';
 import { overlapNotices } from './overlap.ts';
 import { chooseRoute, resolvePerson } from './route.ts';
 import type { RouteInput } from './route.ts';
-import type { NewTell, SessionRow, Store, TellRow } from './store.ts';
-import { tokensEqual } from './store.ts';
+import type { NewTell, SessionRow, Store, TaskRow, TellRow } from './store.ts';
+import { randomId, tokensEqual } from './store.ts';
 
 export interface AppOptions {
   store: Store;
@@ -123,6 +151,9 @@ const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 500> = {
   conflict: 409,
   rate_limited: 429,
   internal: 500,
+  owner_required: 403,
+  use_task: 400,
+  owner_key_exists: 409,
 };
 
 const isLoopbackUrl = (url: string): boolean => /^https?:\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?\/?$/i.test(url);
@@ -135,7 +166,8 @@ export class HubError extends Error {
   }
 }
 
-type Env = { Variables: { user: User; token: string } };
+/** owner: the request came with the account's owner key, not its token. */
+type Env = { Variables: { user: User; token: string; owner?: boolean } };
 
 export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop: () => void } {
   const { store, adminToken } = options;
@@ -239,15 +271,15 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     return row;
   };
 
-  async function body<S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S>> {
-    if (Number(c.req.header('content-length') ?? 0) > MAX_BODY_BYTES) throw new HubError('invalid_request', 'the request body is too large');
+  async function body<S extends z.ZodType>(c: Context, schema: S, max = MAX_BODY_BYTES): Promise<z.infer<S>> {
+    if (Number(c.req.header('content-length') ?? 0) > max) throw new HubError('invalid_request', 'the request body is too large');
     let text: string;
     try {
       text = await c.req.text();
     } catch {
       throw new HubError('invalid_request', 'the request body could not be read');
     }
-    if (Buffer.byteLength(text) > MAX_BODY_BYTES) throw new HubError('invalid_request', 'the request body is too large');
+    if (Buffer.byteLength(text) > max) throw new HubError('invalid_request', 'the request body is too large');
     // Reading a body takes time; a token revoked meanwhile must not get its request through.
     const user = (c as Context<Env>).get('user') as User | undefined;
     if (user && !stillValid(c as Context<Env>)) throw new HubError('unauthorized', 'unknown or revoked token');
@@ -289,7 +321,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
    * token can be replaced or the user removed meanwhile, also by the `comms
    * hub user` commands, which change the database from another process.
    */
-  const stillValid = (c: Context<Env>): boolean => store.userByToken(c.get('token'))?.name === c.get('user').name;
+  const stillValid = (c: Context<Env>): boolean =>
+    (c.get('owner') ? store.userByOwnerKey(c.get('token')) : store.userByToken(c.get('token')))?.name === c.get('user').name;
 
   app.onError((err, c) => {
     if (err instanceof HubError) {
@@ -437,6 +470,13 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     return c.json({ ok: true });
   });
 
+  // For a lost or leaked owner key: the person claims a new one from their own computer.
+  app.delete('/v1/admin/users/:name/owner-key', (c) => {
+    if (!store.getUser(c.req.param('name'))) throw new HubError('not_found', 'no such user');
+    store.clearOwnerKey(c.req.param('name'));
+    return c.json({ ok: true });
+  });
+
   app.patch('/v1/admin/users/:name', async (c) => {
     const { role } = await body(c, z.object({ role: RoleSchema }));
     const name = c.req.param('name');
@@ -472,6 +512,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
   // -- everything below needs a user token -----------------------------------
 
   app.use('/v1/*', async (c, next) => {
+    // Owner routes take the owner key instead; their own check is below.
+    if (c.req.path.startsWith('/v1/owner/')) return next();
     const token = bearer(c);
     if (!token) throw new HubError('unauthorized', 'send your comms token as a Bearer token');
     const user = store.userByToken(token);
@@ -484,7 +526,9 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
   // The background monitor only needs a count. Never load pending message bodies here.
   app.get('/v1/me', (c) => {
     const user = c.get('user');
-    return c.json<MeResponse>({ user, ...(c.req.query('pending') === '1' && { pending: store.countQueued(user.name) }) });
+    if (c.req.query('pending') !== '1') return c.json<MeResponse>({ user });
+    store.expireTasks();
+    return c.json<MeResponse>({ user, pending: store.countQueued(user.name), tasks: store.countTasksAwaiting(user.name) });
   });
 
   app.get('/v1/me/policy', (c) => {
@@ -510,8 +554,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
 
   app.put('/v1/sessions/:id/policy', async (c) => {
     const row = ownSession(c);
-    const { overrides, expected } = await body(c, SetSessionPolicyRequestSchema);
-    const saved = expected === undefined ? store.setSessionOverrides(row.id, overrides) : store.setSessionOverridesIf(row.id, overrides, expected);
+    const { overrides, expected, expectedDefaults } = await body(c, SetSessionPolicyRequestSchema);
+    const saved = store.setSessionOverridesIf(row, overrides, expected, expectedDefaults);
     if (!saved) throw new HubError('conflict', STALE);
     reconsiderQuietly(row.user);
     return c.json<SessionPolicyResponse>(sessionPolicy(row));
@@ -609,9 +653,11 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
   app.post('/v1/sessions/:id/heartbeat', (c) => {
     const own = ownSession(c);
     revive(own, routingFingerprint(own), statusOf(own) === 'offline');
+    const fresh = store.getSession(own.id)!;
     return c.json<HeartbeatResponse>({
-      session: toSession(store.getSession(own.id)!),
+      session: toSession(fresh),
       unread: store.unreadCount(own.id),
+      ...(c.req.query('attention') === '1' && { attention: attentionFor(fresh) }),
     });
   });
 
@@ -660,6 +706,23 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     return inAudience(from, asker) && inAudience(policy.receiveFrom, asker);
   };
 
+  /**
+   * Whether a quiet question may be marked for a background answer by
+   * `recipient`: every check a direct question gets, the person's explicit
+   * `autoAnswer.routed`, and an asker who is still there.
+   */
+  const backgroundAnswerable = (recipient: SessionRow, sender: SessionRow, kind: MessageKind): boolean =>
+    kind === 'question' && store.getUser(sender.user) !== null && accountTakesFrom(recipient.user, sender.user)
+    && autoAnswerable(recipient, sender.user, kind, true) && store.sessionPolicy(recipient).autoAnswer.routed === true;
+
+  /** The account itself still takes messages from `asker`: a session's own setting never widens it. */
+  const accountTakesFrom = (user: string, asker: string): boolean =>
+    user === asker || inAudience(store.getPolicy(user).receiveFrom, asker);
+
+  /** A passive message addressed to exactly one session: never `*` or `@person`. */
+  const quietDirect = (message: Message): boolean =>
+    message.to !== '*' && !message.to.startsWith('@') && store.recipientsOf(message.seq).length === 1;
+
   /** Why `session` may not answer `question` automatically now, or null if it may. Checked again at send time. */
   const autoReplyProblem = (session: SessionRow, question: Message): { code: NonNullable<AutoCheckResponse['code']>; reason: string } | null => {
     if (!store.autoAnswerFor(session.id, question.seq)) return { code: 'not_marked', reason: 'this question was not marked for an automatic answer' };
@@ -667,7 +730,16 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     if (!autoAnswerable(session, question.from.user, question.kind, true)) {
       return { code: 'not_allowed', reason: 'automatic answers are no longer allowed for this question' };
     }
-    if (question.routed) return { code: 'not_allowed', reason: 'a message routed by the hub is never answered automatically' };
+    // Quiet mail (routed, or a reply in a routed conversation) only with the person's
+    // explicit routed setting, still on now, and only as delivered to this one session.
+    if (question.routed || question.passive) {
+      if (store.sessionPolicy(session).autoAnswer.routed !== true || !accountTakesFrom(session.user, question.from.user)) {
+        return { code: 'not_allowed', reason: 'background answers to routed questions are turned off' };
+      }
+      if (question.passive && !quietDirect(question)) {
+        return { code: 'not_allowed', reason: 'only a question to this one session is answered in the background' };
+      }
+    }
     if (store.hasReplied(session.id, question.id, question.from.id)) return { code: 'answered', reason: 'this session already answered the question' };
     if (store.isRead(session.id, question.seq)) return { code: 'read', reason: 'the session has already seen the question' };
     return null;
@@ -742,17 +814,12 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     if (req.idempotencyKey?.startsWith('tell:')) {
       throw new HubError('invalid_request', 'idempotency keys starting with "tell:" are reserved for tells');
     }
-    if (req.idempotencyKey) {
-      const earlier = store.messageByIdempotencyKey(sender.id, req.idempotencyKey);
-      if (earlier) {
-        const recipients = store
-          .recipientsOf(earlier.seq)
-          .map((id) => store.getSession(id))
-          .filter((r): r is SessionRow => r !== null);
-        return c.json<SendMessageResponse>({ message: earlier, recipients: recipients.map(recipientInfo) });
-      }
+    if (req.idempotencyKey?.startsWith('task:')) {
+      throw new HubError('invalid_request', 'idempotency keys starting with "task:" are reserved for task notices');
     }
-
+    if (req.idempotencyKey?.startsWith('decision:')) {
+      throw new HubError('invalid_request', 'idempotency keys starting with "decision:" are reserved for answers to decisions');
+    }
     let replyTo: Message | null = null;
     if (req.replyTo) {
       replyTo = store.getMessage(req.replyTo);
@@ -764,7 +831,30 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
         throw new HubError('not_found', 'no such message to reply to');
       }
     }
+    // A decision is the person's to answer, with their owner key: nothing sent here may reply to it directly.
+    // Replies to the person's answer are ordinary passive replies, under the usual receive checks.
+    if (replyTo?.kind === 'decision') {
+      throw new HubError('forbidden', 'only the person can answer a decision, with comms decide or in the comms app');
+    }
     const kind = req.kind ?? (replyTo ? 'reply' : 'note');
+    // A retry returns what was sent the first time; this comes after the decision check,
+    // so a reused key cannot make a reply to a decision look like it went through.
+    if (req.idempotencyKey) {
+      const earlier = store.messageByIdempotencyKey(sender.id, req.idempotencyKey);
+      if (earlier) {
+        // Where a decision is involved, only the very same one is a retry: never another message under its key.
+        if ((kind === 'decision' || earlier.kind === 'decision')
+          && (earlier.kind !== kind || earlier.body !== req.body || earlier.to !== req.to || earlier.replyTo !== (req.replyTo ?? null))) {
+          throw new HubError('conflict', 'that idempotencyKey was already used for a different message');
+        }
+        const recipients = store
+          .recipientsOf(earlier.seq)
+          .map((id) => store.getSession(id))
+          .filter((r): r is SessionRow => r !== null);
+        return c.json<SendMessageResponse>({ message: earlier, recipients: recipients.map(recipientInfo) });
+      }
+    }
+    if (kind === 'decision') checkDecision(req.body, req.to, replyTo);
     if (req.auto) {
       // An automatic answer goes once, as a reply, to the session that asked, while policy still allows it.
       if (!replyTo || kind !== 'reply') throw new HubError('invalid_request', 'an automatic message must be a reply');
@@ -779,7 +869,16 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     const to = req.auto ? replyTo!.from.id : (req.to ?? replyTo!.from.id);
     const direct = to !== '*' && !to.startsWith('@');
     const resolved = resolve(to, sender);
-    const recipients = resolved.filter((r) => mayReceive(r, sender, kind, replyTo));
+    // Asking another person's agent to act goes through them first, as a task. Broadcasts reach other people too.
+    // `@person` counts even when none of their sessions is online, so the answer doesn't depend on who is.
+    const toPerson = to.startsWith('@') && to.slice(1) !== sender.user;
+    if (kind === 'request' && (to === '*' || toPerson || resolved.some((r) => r.user !== sender.user))) throw useTask();
+    if (kind === 'decision' && resolved.some((r) => r.id === sender.id)) {
+      throw new HubError('invalid_request', 'a decision goes to another session, not the one asking');
+    }
+    // A decision passes the same checks its answer will: the account, then the session.
+    const recipients = resolved.filter((r) => mayReceive(r, sender, kind, replyTo)
+      && (kind !== 'decision' || accountTakesFrom(r.user, sender.user)));
     if (direct && resolved.length && !recipients.length) {
       throw new HubError('forbidden', `${resolved[0]!.user} does not accept ${kind === 'request' ? 'requests' : 'messages'} from ${sender.user}`);
     }
@@ -792,7 +891,14 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
 
     checkSendRate(sender.id);
     touch(sender.id);
-    const autoAnswer = new Set(req.auto ? [] : recipients.filter((r) => autoAnswerable(r, sender.user, kind, direct)).map((r) => r.id));
+    // A reply in a routed conversation is quiet: answered automatically only in the
+    // background, under the person's routed setting, and only when sent to one session.
+    // Only for those who were part of it: a reply cannot carry the quiet to a session that never saw the conversation.
+    const quiet = replyTo !== null && (replyTo.routed === true || replyTo.passive === true)
+      && recipients.every((r) => store.sessionCanSee(r.id, replyTo!.id));
+    const autoAnswer = new Set(req.auto ? [] : quiet
+      ? (direct && recipients.length === 1 ? recipients.filter((r) => backgroundAnswerable(r, sender, kind)).map((r) => r.id) : [])
+      : recipients.filter((r) => autoAnswerable(r, sender.user, kind, direct)).map((r) => r.id));
     const message = store.addMessage({
       from: sender,
       to: req.auto ? replyTo!.from.name : (req.to ?? replyTo!.from.name),
@@ -803,9 +909,12 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
       idempotencyKey: req.idempotencyKey,
       auto: req.auto === true,
       autoAnswer,
+      ...(quiet ? { background: autoAnswer } : { quiet: false as const }),
     });
     for (const r of recipients) {
-      const item: InboxMessage = { ...message, readAt: null, autoAnswer: autoAnswer.has(r.id) };
+      const item: InboxMessage = {
+        ...message, readAt: null, autoAnswer: autoAnswer.has(r.id), ...(quiet && autoAnswer.has(r.id) ? { background: true } : {}),
+      };
       bus.publish(r.id, item);
     }
 
@@ -850,6 +959,25 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     createdAt: t.createdAt,
     expiresAt: t.expiresAt,
   });
+
+  /** A new decision: to exactly one session, starting its own conversation, in text a person can trust they see whole. */
+  const checkDecision = (text: string, to: string | undefined, replyTo: Message | null): void => {
+    if (replyTo) throw new HubError('invalid_request', 'a decision starts its own conversation: leave out replyTo');
+    if (to === undefined || to === '*' || to.startsWith('@')) {
+      throw new HubError('invalid_request', 'a decision goes to exactly one session: address it by session name or id, or use tell');
+    }
+    checkDecisionText(text);
+  };
+
+  /** A decision's text: something to read, and all of it visible. */
+  const checkDecisionText = (text: string): void => {
+    if (hasHiddenText(text)) throw new HubError('invalid_request', 'body: no control, bidirectional or invisible characters');
+    if (!text.trim()) throw new HubError('invalid_request', 'body: a decision needs something to decide');
+  };
+
+  /** For the old way of asking another person's agent to do something. */
+  const useTask = (): HubError => new HubError('use_task',
+    'requests to another person\'s agent are tasks now: propose a task, and they approve it before their agent sees it. Notes and questions still go as messages.');
 
   const clip = (text: string, max = 200): string => (text.length > max ? text.slice(0, max - 1) + '…' : text);
 
@@ -910,20 +1038,27 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     return { row, reason: clip(choice.reason || (row ? 'Chosen' : 'No session was clearly the right one'), 120) };
   };
 
-  /** The routed message itself: from the sender's session, to the chosen session only, never answered automatically. */
-  const routedMessage = (sender: SessionRow, to: SessionRow, kind: TellKind, text: string) => (tellId: string) => ({
-    from: sender,
-    to: '@' + to.name,
-    kind,
-    body: text,
-    replyTo: null,
-    recipients: [to],
-    idempotencyKey: 'tell:' + tellId,
-    routed: true,
-  });
+  /** The routed message itself: from the sender's session, to the chosen session only. Answered automatically only in the background. */
+  const routedMessage = (sender: SessionRow, to: SessionRow, kind: TellKind, text: string) => (tellId: string) => {
+    // Decided as it is delivered, and checked again before any answer goes.
+    const background = new Set(backgroundAnswerable(to, sender, kind) ? [to.id] : []);
+    return {
+      from: sender,
+      to: '@' + to.name,
+      kind,
+      body: text,
+      replyTo: null,
+      recipients: [to],
+      idempotencyKey: 'tell:' + tellId,
+      routed: true,
+      autoAnswer: background,
+      background,
+    };
+  };
 
   const publishRouted = (to: SessionRow, message: Message): void => {
-    bus.publish(to.id, { ...message, readAt: null, autoAnswer: false });
+    const background = store.autoAnswerFor(to.id, message.seq);
+    bus.publish(to.id, { ...message, readAt: null, autoAnswer: background, ...(background ? { background: true } : {}) });
   };
 
   const waitingReason = (person: string) => `waiting for ${person} to choose a session`;
@@ -942,7 +1077,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     const contexts = new Map<string, RouteContext>();
     for (const tell of store.queuedFor(toUser, ROUTING_LIMITS.queuedPerRecipient)) {
       const sender = store.getSession(tell.fromSession);
-      if (!sender || !store.getUser(sender.user) || tell.body === null) {
+      if (!sender || !store.getUser(sender.user) || tell.body === null || (tell.kind === 'request' && sender.user !== toUser)) {
         store.dismissTell(tell.id, toUser);
         continue;
       }
@@ -971,6 +1106,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     try {
       store.expireTells();
       store.pruneTells(ROUTING_LIMITS.keptDays);
+      store.expireTasks();
+      store.pruneTasks(TASK_LIMITS.keptDays);
     } catch (error) {
       console.error('comms hub: clearing old tells failed; will retry in an hour:', error instanceof Error ? error.message : error);
     }
@@ -1019,6 +1156,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     if (sender.user !== c.get('user').name) throw new HubError('forbidden', 'you can only send from your own sessions');
     if (sender.closedAt) throw new HubError('conflict', 'the sending session is closed; register it again first');
     const kind = req.kind ?? 'note';
+    if (kind === 'decision') checkDecisionText(req.body);
     const payloadHash = createHash('sha256').update(JSON.stringify([req.person, kind, req.body])).digest('hex');
 
     if (req.requestId) {
@@ -1039,6 +1177,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     }
     if (!found) throw new HubError('not_found', `no one named "${clip(req.person, 80)}". List sessions to see who is there.`);
     const toUser = found.name;
+    if (kind === 'request' && toUser !== sender.user) throw useTask();
     if (!accountAccepts(toUser, sender, kind)) {
       throw new HubError('forbidden', `${toUser} does not accept ${kind === 'request' ? 'requests' : 'messages'} from ${sender.user}`);
     }
@@ -1144,6 +1283,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     const target = ownOpenSession(c, session);
     const sender = store.getSession(tell.fromSession);
     if (!sender || !store.getUser(sender.user) || tell.body === null) throw new HubError('not_found', 'no such waiting message');
+    // From before tasks: another person's request is not handed to an agent, even by its owner. Dismiss it instead.
+    if (tell.kind === 'request' && sender.user !== target.user) throw useTask();
     // The person's choice, but within their own rules: nothing here widens them.
     if (NOT_ROUTABLE.has(target.agent)) throw new HubError('invalid_request', 'tells can only go to agent sessions');
     if (target.id === sender.id) throw new HubError('invalid_request', 'a session cannot message itself');
@@ -1191,11 +1332,25 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
 
   app.post('/v1/sessions/:id/auto-check', async (c) => {
     const own = ownSession(c);
-    const { messageId } = await body(c, AutoCheckRequestSchema);
+    const { messageId, attempt } = await body(c, AutoCheckRequestSchema);
     const question = store.getMessage(messageId);
-    if (!question || !store.recipientsOf(question.seq).includes(own.id)) throw new HubError('not_found', 'no such message in this inbox');
-    const problem = autoReplyProblem(own, question);
-    return c.json<AutoCheckResponse>(problem ? { allowed: false, ...problem } : { allowed: true });
+    // Another person's request from before tasks is hidden from agent sessions, here too.
+    if (!question || !store.recipientsOf(question.seq).includes(own.id) || (question.kind === 'request' && question.from.user !== own.user)) {
+      throw new HubError('not_found', 'no such message in this inbox');
+    }
+    const attempted = { allowed: false, code: 'attempted', reason: 'this session already tried to answer the question in the background' } as const;
+    if (attempt === 'finish') {
+      // Ends the attempt, answered or not. Never a way to a second one.
+      store.finishAttempt(own.id, question.seq);
+      return c.json<AutoCheckResponse>(attempted);
+    }
+    const result = store.transaction((): AutoCheckResponse => {
+      const problem = autoReplyProblem(own, question);
+      if (problem) return { allowed: false, ...problem };
+      if (attempt === 'claim' && !store.claimAttempt(own.id, question.seq)) return attempted;
+      return { allowed: true };
+    });
+    return c.json<AutoCheckResponse>(result);
   });
 
   app.post('/v1/sessions/:id/ack', async (c) => {
@@ -1304,6 +1459,583 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     if (!message || !store.userCanSee(user, message.id)) throw new HubError('not_found', 'no such thread');
     return c.json<ThreadResponse>({ messages: store.threadFor(user, message.thread) });
   });
+
+  // -- delegation: tasks -----------------------------------------------------
+  //
+  // A task asks another person's agent to do something. Its text never goes
+  // to their sessions: not as a message, an inbox entry, a wake-up or an
+  // automatic answer. The person acts on it with their owner key, which no
+  // agent-facing route accepts, and the result goes back only when they
+  // release it, as data the requester reads, never as a message.
+
+  const OPEN = ['proposed', 'approved', 'running', 'ready'] as const;
+  const REQUESTER_CHOSE = 'Chosen by the requester';
+  /** What either side may still close: an open task, or a failed one that could be retried. */
+  const CLOSABLE = [...OPEN, 'failed'] as const;
+  /** One answer for every cap, so the size of someone else's queue is not revealed. */
+  const overCaps = (fromUser: string, toUser: string): boolean =>
+    store.countOpenTasks({ from: fromUser, to: toUser }) >= TASK_LIMITS.openPerPair ||
+    store.countOpenTasks({ to: toUser }) >= TASK_LIMITS.openPerOwner ||
+    store.countOpenTasks({ from: fromUser }) >= TASK_LIMITS.openPerRequester;
+  const STALE_TASK = 'this task changed since you loaded it. Reload it and try again.';
+  const leaseMs = TASK_LIMITS.leaseMinutes * 60_000;
+  const later = (ms: number) => new Date(now().getTime() + ms).toISOString();
+  const parseJson = <T>(text: string | null, fallback: T): T => {
+    if (!text) return fallback;
+    try { return JSON.parse(text) as T; } catch { return fallback; }
+  };
+  const resultHash = (result: TaskResult): string =>
+    createHash('sha256').update(JSON.stringify([result.kind, result.summary, result.body ?? null, result.patch ?? null])).digest('hex');
+
+  /**
+   * The requester's view. Which session the matcher suggested is the person's
+   * private business, as with tells: shown only once they approved one, or if
+   * the requester named it.
+   */
+  const taskView = (row: TaskRow): Task => ({
+    id: row.id,
+    from: { id: row.fromSession, name: row.fromName, user: row.fromUser },
+    to: {
+      user: row.toUser,
+      session: row.toSession && (row.approvedBy !== null || row.routeReason === REQUESTER_CHOSE)
+        ? { id: row.toSession, name: row.toName ?? row.toSession } : null,
+    },
+    kind: row.kind,
+    title: row.title,
+    body: row.body,
+    status: row.status,
+    reason: clip(row.reason, TASK_LIMITS.reason),
+    edited: row.edited === 1,
+    revision: row.revision,
+    result: row.status === 'released' ? parseJson<TaskResult | null>(row.result, null) : null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    expiresAt: row.expiresAt,
+  });
+
+  const ownerTaskView = (row: TaskRow): OwnerTask => ({
+    ...taskView(row),
+    to: { user: row.toUser, session: row.toSession ? { id: row.toSession, name: row.toName ?? row.toSession } : null },
+    instructions: row.instructions,
+    suggestedFiles: parseJson<string[]>(row.suggestedFiles, []),
+    approvedBy: row.approvedBy,
+    route: { reason: row.routeReason, candidates: parseJson<{ id: string; name: string }[]>(row.routeCandidates, []) },
+    run: row.runId && row.claimedAt && row.leaseUntil
+      ? { id: row.runId, runner: row.runner ?? '', claimedAt: row.claimedAt, leaseUntil: row.leaseUntil } : null,
+    result: parseJson<TaskResult | null>(row.result, null),
+    resultHash: row.resultHash,
+    retries: row.retries,
+    laterUntil: row.laterUntil,
+  });
+
+  /** One of the caller's own open sessions, by id or name. */
+  const ownOpen = (c: Context<Env>, ref: string, what = 'session'): SessionRow => {
+    const row = store.getSession(ref) ?? store.getSessionByName(ref);
+    if (!row || row.user !== c.get('user').name || row.closedAt) throw new HubError('not_found', `no such ${what} of yours`);
+    return row;
+  };
+
+  /**
+   * Whether the requester may still ask this person, and this session when
+   * one is set. Checked when a task is proposed and again at every step that
+   * moves it on, so a later change of mind or a removed account stops it.
+   */
+  const taskAllowed = (row: TaskRow, target: SessionRow | null, needTarget = false): boolean => {
+    if (needTarget && !target) return false;
+    const sender = store.getSession(row.fromSession);
+    if (!sender || !store.getUser(sender.user) || !store.getUser(row.toUser)) return false;
+    if (!accountAccepts(row.toUser, sender, 'request')) return false;
+    return !target || (target.user === row.toUser && mayReceive(target, sender, 'request', null));
+  };
+
+  /** The session a task was approved for: still the person's own. Closed is fine; their runner works without it. */
+  const taskSession = (row: TaskRow): SessionRow | null => {
+    const target = row.toSession ? store.getSession(row.toSession) : null;
+    return target && target.user === row.toUser ? target : null;
+  };
+
+  const notLongerAllowed = 'no longer allowed';
+
+  // Owner routes take the owner key only. They are authenticated here, not by the account token check below.
+  app.use('/v1/owner/*', async (c, next) => {
+    const token = bearer(c);
+    if (!token) throw new HubError('unauthorized', 'send your owner key as a Bearer token');
+    const user = store.userByOwnerKey(token);
+    if (!user) {
+      if (store.userByToken(token)) throw new HubError('owner_required', 'approve and run tasks in the comms manager, not with an account token');
+      throw new HubError('unauthorized', 'unknown or replaced owner key');
+    }
+    c.set('user', user);
+    c.set('token', token);
+    c.set('owner', true);
+    await next();
+  });
+
+  app.post('/v1/me/owner-key', (c) => {
+    const ownerKey = store.claimOwnerKey(c.get('user').name);
+    if (!ownerKey) throw new HubError('owner_key_exists', 'this account already has an owner key. Rotate it with the old key, or ask an admin to clear it.');
+    return c.json<OwnerKeyResponse>({ ownerKey }, 201);
+  });
+
+  app.post('/v1/tasks', async (c) => {
+    const req = await body(c, CreateTaskRequestSchema);
+    const sender = ownOpen(c, req.from, 'sending session');
+    const suggested = [...new Set(req.suggestedFiles ?? [])];
+    const payloadHash = createHash('sha256')
+      .update(JSON.stringify([req.person ?? null, req.session ?? null, req.kind, req.title, req.body, suggested])).digest('hex');
+    store.expireTasks();
+    const earlier = store.taskByRequest(sender.id, req.requestId);
+    if (earlier) {
+      if (earlier.payloadHash !== payloadHash) throw new HubError('conflict', 'that requestId was already used for a different task');
+      return c.json<CreateTaskResponse>({ task: taskView(earlier), replay: true }, 200);
+    }
+
+    // Every attempt counts, before any name is looked up: no free probing.
+    checkSendRate(sender.id);
+    let toUser: string;
+    let target: SessionRow | null = null;
+    if (req.person !== undefined) {
+      const found = resolvePerson(req.person, store.listUsers());
+      if (found === 'ambiguous') {
+        throw new HubError('conflict', `"${clip(req.person, 80)}" matches more than one person. Use their @handle; list sessions to see handles.`);
+      }
+      if (!found) throw new HubError('not_found', `no one named "${clip(req.person, 80)}". List sessions to see who is there.`);
+      toUser = found.name;
+    } else {
+      const row = store.getSession(req.session!) ?? store.getSessionByName(req.session!);
+      if (!row || row.closedAt || NOT_ROUTABLE.has(row.agent)) throw new HubError('not_found', 'no such session');
+      toUser = row.user;
+      target = row;
+    }
+    if (toUser === sender.user) {
+      throw new HubError('invalid_request', 'tasks are for other people\'s agents. Ask your own sessions directly.');
+    }
+    if (!store.getUser(toUser)) throw new HubError('not_found', 'no such person');
+    const refused = () => new HubError('forbidden', `${toUser} does not accept requests from ${sender.user}`);
+    if (!accountAccepts(toUser, sender, 'request')) throw refused();
+    if (target && !mayReceive(target, sender, 'request', null)) throw refused();
+    if (overCaps(sender.user, toUser)) {
+      throw new HubError('rate_limited', `this can't be proposed to ${toUser} right now. Wait for earlier tasks to finish.`);
+    }
+    touch(sender.id);
+
+    let routeReason = REQUESTER_CHOSE;
+    let candidates = target ? [target] : [];
+    if (!target) {
+      // The sessions the person could approve it for, online or not; the matcher only suggests among online ones.
+      candidates = store.listSessions({ user: toUser }).filter((r) =>
+        !r.closedAt && !NOT_ROUTABLE.has(r.agent) && mayReceive(r, sender, 'request', null));
+      const { row, reason } = pickSession(toUser, sender, 'request', `${req.title}\n${req.body}`, false);
+      target = row;
+      routeReason = reason;
+    }
+    const task = store.createTask({
+      from: sender, toUser, to: target, kind: req.kind, title: req.title, body: req.body, suggestedFiles: suggested,
+      requestId: req.requestId, payloadHash, routeReason, routeCandidates: candidates.map((r) => ({ id: r.id, name: r.name })),
+    });
+    return c.json<CreateTaskResponse>({ task: taskView(task), replay: false }, 201);
+  });
+
+  app.get('/v1/tasks', (c) => {
+    store.expireTasks();
+    const limit = numberParam(c, 'limit', 50, 1, 200);
+    return c.json<ListTasksResponse>({ tasks: store.tasksFrom(c.get('user').name, null, limit).map(taskView) });
+  });
+
+  /** A task the caller proposed. The same answer for "none" and "not yours". */
+  const requestedTask = (c: Context<Env>, id: string, session?: SessionRow): TaskRow => {
+    store.expireTasks();
+    const row = store.getTask(id);
+    if (!row || row.fromUser !== c.get('user').name || (session && row.fromSession !== session.id)) {
+      throw new HubError('not_found', 'no such task');
+    }
+    return row;
+  };
+
+  app.get('/v1/tasks/:id', (c) => c.json<{ task: Task }>({ task: taskView(requestedTask(c, c.req.param('id'))) }));
+
+  app.get('/v1/sessions/:id/tasks', (c) => {
+    const session = ownSession(c);
+    store.expireTasks();
+    const limit = numberParam(c, 'limit', 50, 1, 200);
+    return c.json<ListTasksResponse>({ tasks: store.tasksFrom(session.user, session.id, limit).map(taskView) });
+  });
+
+  app.get('/v1/sessions/:id/tasks/:taskId', (c) => {
+    const session = ownSession(c);
+    return c.json<{ task: Task }>({ task: taskView(requestedTask(c, c.req.param('taskId'), session)) });
+  });
+
+  app.post('/v1/tasks/:id/cancel', async (c) => {
+    const req = await body(c, CancelTaskRequestSchema);
+    // Only the session that proposed it, even once closed: another session of the same person is a different chat.
+    const sender = store.getSession(req.from) ?? store.getSessionByName(req.from);
+    if (!sender || sender.user !== c.get('user').name) throw new HubError('not_found', 'no such task');
+    const row = requestedTask(c, c.req.param('id'), sender);
+    const done = store.updateTask(row.id, { status: CLOSABLE, revision: req.expectedRevision }, {
+      status: 'cancelled', reason: 'cancelled by the requester', body: null, suggestedFiles: '[]', instructions: null, result: null, resultHash: null,
+      runId: null, leaseUntil: null, laterUntil: null,
+    });
+    if (!done) throw new HubError('conflict', CLOSABLE.includes(row.status as never) ? STALE_TASK : 'that task has already ended');
+    return c.json<{ task: Task }>({ task: taskView(done) });
+  });
+
+  // -- the person's own actions, with the owner key ---------------------------
+
+
+  /** A task for the caller. The same answer for "none" and "not yours". */
+  const ownerTaskRow = (c: Context<Env>): TaskRow => {
+    store.expireTasks();
+    const row = store.getTask(c.req.param('id') ?? '');
+    if (!row || row.toUser !== c.get('user').name) throw new HubError('not_found', 'no such task');
+    return row;
+  };
+  const ownerReply = (c: Context<Env>, row: TaskRow | null, conflict = STALE_TASK) => {
+    if (!row) throw new HubError('conflict', conflict);
+    return c.json<OwnerTaskResponse>({ task: ownerTaskView(row) });
+  };
+
+  app.get('/v1/owner/tasks', (c) => {
+    store.expireTasks();
+    const status = c.req.query('status');
+    const parsed = status === undefined ? undefined : TaskStatusSchema.safeParse(status);
+    if (parsed && !parsed.success) throw new HubError('invalid_request', 'status: not a task status');
+    const sessionRef = c.req.query('session');
+    const session = sessionRef ? (store.getSession(sessionRef) ?? store.getSessionByName(sessionRef)) : null;
+    if (sessionRef && (!session || session.user !== c.get('user').name)) throw new HubError('not_found', 'no such session of yours');
+    const tasks = store.tasksFor(c.get('user').name, {
+      status: parsed?.data, session: session?.id, includeLater: c.req.query('includeLater') === '1',
+      limit: numberParam(c, 'limit', 50, 1, 200),
+    });
+    return c.json<ListOwnerTasksResponse>({ tasks: tasks.map(ownerTaskView) });
+  });
+
+  app.get('/v1/owner/tasks/:id', (c) => c.json<OwnerTaskResponse>({ task: ownerTaskView(ownerTaskRow(c)) }));
+
+  app.post('/v1/owner/tasks/:id/approve', async (c) => {
+    const req = await body(c, ApproveTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    const target = ownOpen(c, req.session);
+    if (NOT_ROUTABLE.has(target.agent)) throw new HubError('invalid_request', 'tasks can only be approved for agent sessions');
+    if (req.standing && row.kind === 'patch') throw new HubError('invalid_request', 'a patch needs your approval each time');
+    if (!taskAllowed(row, target)) throw new HubError('forbidden', `${row.fromUser} may no longer send requests to ${target.name}`);
+    const edited = req.instructions !== undefined && req.instructions !== row.body;
+    return ownerReply(c, store.updateTask(row.id, { status: ['proposed'], revision: req.expectedRevision }, {
+      status: 'approved', reason: 'approved', toSession: target.id, toName: target.name,
+      instructions: edited ? req.instructions! : null, edited: edited ? 1 : 0,
+      approvedBy: req.standing ? 'standing' : 'owner', laterUntil: null, expiresAt: later(TASK_LIMITS.approvedHours * 3_600_000),
+    }));
+  });
+
+  app.post('/v1/owner/tasks/:id/decline', async (c) => {
+    const req = await body(c, DeclineTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    // From ready too, which discards the result, and from failed, which ends it for good.
+    return ownerReply(c, store.updateTask(row.id, { status: CLOSABLE, revision: req.expectedRevision }, {
+      status: 'declined', reason: req.reason?.trim() ? req.reason.trim() : 'declined', body: null, suggestedFiles: '[]', instructions: null,
+      result: null, resultHash: null, runId: null, leaseUntil: null, laterUntil: null,
+    }));
+  });
+
+  app.post('/v1/owner/tasks/:id/later', async (c) => {
+    const req = await body(c, LaterTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    const until = new Date(req.until);
+    if (until <= now() || until.toISOString() > row.expiresAt) {
+      throw new HubError('invalid_request', 'until: a time between now and when the task expires');
+    }
+    return ownerReply(c, store.updateTask(row.id, { status: ['proposed', 'ready'], revision: req.expectedRevision }, {
+      laterUntil: until.toISOString(),
+    }));
+  });
+
+  app.post('/v1/owner/tasks/:id/retry', async (c) => {
+    const req = await body(c, RetryTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    if (row.retries >= TASK_LIMITS.retries) throw new HubError('conflict', 'this task has been retried as often as it can be');
+    const target = taskSession(row);
+    if (!target || row.body === null) throw new HubError('conflict', 'this task cannot run again; decline it instead');
+    if (!taskAllowed(row, target)) throw new HubError('forbidden', `${row.fromUser} may no longer send requests to ${target.name}`);
+    // Running again makes it open again, so it counts against the same limits as a new proposal.
+    if (overCaps(row.fromUser, row.toUser)) throw new HubError('rate_limited', 'too many tasks are open right now. Finish or decline some first.');
+    return ownerReply(c, store.updateTask(row.id, { status: ['failed'], revision: req.expectedRevision }, {
+      status: 'approved', reason: 'approved again', runId: null, runner: null, claimedAt: null, leaseUntil: null,
+      retries: row.retries + 1, expiresAt: later(TASK_LIMITS.approvedHours * 3_600_000),
+    }));
+  });
+
+  app.post('/v1/owner/tasks/:id/claim', async (c) => {
+    const req = await body(c, ClaimTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    const session = store.getSession(req.session) ?? store.getSessionByName(req.session);
+    if (!session || session.user !== c.get('user').name || session.id !== row.toSession) {
+      throw new HubError('conflict', 'this task is not approved for that session');
+    }
+    if (!taskAllowed(row, session)) {
+      store.updateTask(row.id, { status: ['approved'], revision: req.expectedRevision }, {
+        status: 'failed', reason: notLongerAllowed, runId: null, leaseUntil: null,
+      });
+      throw new HubError('forbidden', `${row.fromUser} may no longer send requests to ${session.name}`);
+    }
+    const runId = randomId('r', 16);
+    const leaseUntil = later(leaseMs);
+    // Atomic: only one runner gets it.
+    const claimed = store.updateTask(row.id, { status: ['approved'], revision: req.expectedRevision }, {
+      status: 'running', reason: 'in progress', runId, runner: req.runner, claimedAt: now().toISOString(), leaseUntil,
+    });
+    if (!claimed) throw new HubError('conflict', 'this task was claimed, changed or ended meanwhile');
+    return c.json<ClaimTaskResponse>({ task: ownerTaskView(claimed), runId, leaseUntil });
+  });
+
+  /** A running task's current run, or the reason it cannot go on. */
+  const runningTask = (c: Context<Env>, runId: string): TaskRow => {
+    const row = ownerTaskRow(c);
+    if (row.status === 'cancelled' || row.status === 'declined') throw new HubError('conflict', `the task was ${row.status}`);
+    if (row.status !== 'running' || row.runId !== runId) throw new HubError('conflict', 'this run is no longer current');
+    return row;
+  };
+
+  app.post('/v1/owner/tasks/:id/renew', async (c) => {
+    const req = await body(c, RenewTaskRequestSchema);
+    const row = runningTask(c, req.runId);
+    if (!taskAllowed(row, taskSession(row), true)) {
+      // The runner learns at its next renewal and stops; nothing it made is kept.
+      store.updateTask(row.id, { status: ['running'], runId: req.runId }, {
+        status: 'failed', reason: notLongerAllowed, runId: null, leaseUntil: null,
+      });
+      throw new HubError('forbidden', `${row.fromUser} may no longer send requests here; stop the run`);
+    }
+    const leaseUntil = later(leaseMs);
+    // Quiet: renewing every few seconds must not invalidate the person's decline in progress.
+    const renewed = store.updateTask(row.id, { status: ['running'], runId: req.runId, leased: true }, { leaseUntil }, { quiet: true });
+    if (!renewed) throw new HubError('conflict', 'this run is no longer current');
+    return c.json<RenewTaskResponse>({ leaseUntil });
+  });
+
+  app.post('/v1/owner/tasks/:id/complete', async (c) => {
+    // Room for the largest result once encoded as JSON.
+    const req = await body(c, CompleteTaskRequestSchema, 4 * MAX_BODY_BYTES);
+    const row = runningTask(c, req.runId);
+    if (req.result.kind !== row.kind) throw new HubError('invalid_request', `result.kind: this task asks for ${row.kind}`);
+    if (!taskAllowed(row, taskSession(row), true)) {
+      // Nothing is kept for someone who may no longer ask.
+      store.updateTask(row.id, { status: ['running'], runId: req.runId }, {
+        status: 'failed', reason: notLongerAllowed, runId: null, leaseUntil: null,
+      });
+      throw new HubError('forbidden', `${row.fromUser} may no longer send requests here; the result was not kept`);
+    }
+    return ownerReply(c, store.updateTask(row.id, { status: ['running'], runId: req.runId, leased: true }, {
+      status: 'ready', reason: 'waiting for ' + row.toUser, result: JSON.stringify(req.result), resultHash: resultHash(req.result),
+      runId: null, leaseUntil: null, expiresAt: later(TASK_LIMITS.readyDays * 86_400_000),
+    }), 'this run is no longer current');
+  });
+
+  const FAILURES: Record<FailTaskRequest['reason'], string> = {
+    stale: 'the work moved on before it ran',
+    files_missing: 'files it needed were missing',
+    runner_error: 'the run failed',
+    cancelled: 'the run was stopped',
+    too_large: 'the result was too large',
+  };
+
+  app.post('/v1/owner/tasks/:id/fail', async (c) => {
+    // The runner's detail stays on the person's computer; the requester sees a fixed label.
+    const req = await body(c, FailTaskRequestSchema);
+    const row = runningTask(c, req.runId);
+    return ownerReply(c, store.updateTask(row.id, { status: ['running'], runId: req.runId }, {
+      status: 'failed', reason: FAILURES[req.reason], runId: null, leaseUntil: null,
+    }), 'this run is no longer current');
+  });
+
+  app.post('/v1/owner/tasks/:id/release', async (c) => {
+    const req = await body(c, ReleaseTaskRequestSchema);
+    const row = ownerTaskRow(c);
+    if (row.status !== 'ready' || row.revision !== req.expectedRevision) throw new HubError('conflict', STALE_TASK);
+    if (row.resultHash !== req.resultHash) throw new HubError('conflict', 'that is not the result you are releasing. Reload it first.');
+    if (!taskAllowed(row, taskSession(row), true)) {
+      throw new HubError('forbidden', `${row.fromUser} may no longer send requests here. Decline the task to discard the result.`);
+    }
+    const released = store.transaction(() => {
+      const done = store.updateTask(row.id, { status: ['ready'], revision: req.expectedRevision }, {
+        status: 'released', reason: 'released', laterUntil: null,
+      });
+      if (!done) return null;
+      // A fixed line with the id: the result is read as data, never handed over as a message to act on.
+      const requester = store.getSession(row.fromSession);
+      const hub = store.hubSender();
+      if (requester && hub && !store.messageByIdempotencyKey(hub.id, 'task:' + row.id)) {
+        const message = store.addMessage({
+          from: hub, to: requester.name, kind: 'note', body: `Task ${row.id} is ready for you.`, replyTo: null,
+          recipients: [requester], idempotencyKey: 'task:' + row.id, auto: true, task: row.id,
+        });
+        return { done, message, requester };
+      }
+      return { done, message: null, requester };
+    });
+    if (!released) throw new HubError('conflict', STALE_TASK);
+    if (released.message && released.requester) {
+      bus.publish(released.requester.id, { ...released.message, readAt: null, autoAnswer: false });
+    }
+    return c.json<OwnerTaskResponse>({ task: ownerTaskView(released.done) });
+  });
+
+  // -- decisions: the person's own answers, with the owner key -----------------
+
+  /**
+   * Whether `target` (the one session the decision reached) may still be
+   * answered for: the asker's account is active, and the person's account
+   * and that session still take messages from them.
+   */
+  const decisionOpen = (decision: Message, target: SessionRow): SessionRow | null => {
+    const sender = store.getSession(decision.from.id);
+    if (!sender || !store.getUser(sender.user)) return null;
+    if (sender.user === target.user) return sender;
+    return accountTakesFrom(target.user, sender.user) && mayReceive(target, sender, 'decision', null) ? sender : null;
+  };
+
+  /** Whether `owner`'s list shows this pending decision, which reached `sessionId`. */
+  const decisionListed = (owner: string, decision: Message, sessionId: string): boolean => {
+    const target = store.getSession(sessionId);
+    return target !== null && target.user === owner && decisionOpen(decision, target) !== null;
+  };
+
+  app.get('/v1/owner/decisions', (c) => {
+    const owner = c.get('user').name;
+    const limit = numberParam(c, 'limit', 200, 1, 200);
+    const decisions = store.pendingDecisionsFor(owner, limit, (message, sessionId) => decisionListed(owner, message, sessionId));
+    return c.json<ListDecisionsResponse>({ decisions });
+  });
+
+  /** One decision the list would show: the same rules, without reading the others. */
+  app.get('/v1/owner/decisions/:id', (c) => {
+    const owner = c.get('user').name;
+    const decision = store.getMessage(c.req.param('id'));
+    const reached = decision?.kind === 'decision' ? store.recipientsOf(decision.seq) : [];
+    // The same answer for "none", "not yours", "answered" and "can no longer be answered".
+    if (!decision || reached.length !== 1 || store.decisionAnswered(decision.id) || !decisionListed(owner, decision, reached[0]!)) {
+      throw new HubError('not_found', 'no such decision waiting for you');
+    }
+    return c.json<DecisionResponse>({ decision });
+  });
+
+  app.post('/v1/owner/decisions/:id/answer', async (c) => {
+    const { body: text } = await body(c, AnswerDecisionRequestSchema);
+    const owner = c.get('user').name;
+    const id = c.req.param('id');
+    // One transaction: of two answers at once, one wins and the other finds it answered.
+    const { message, sender } = store.transaction(() => {
+      const decision = store.getMessage(id);
+      const reached = decision?.kind === 'decision' ? store.recipientsOf(decision.seq) : [];
+      const target = reached.length === 1 ? store.getSession(reached[0]!) : null;
+      // The same answer for "none" and "not yours".
+      if (!decision || !target || target.user !== owner) throw new HubError('not_found', 'no such decision');
+      if (store.decisionAnswered(decision.id)) throw new HubError('conflict', 'this decision is already answered');
+      const asker = decisionOpen(decision, target);
+      if (!asker) throw new HubError('forbidden', 'the one who asked can no longer be answered: they lost access, or you no longer take messages from them');
+      // From the session it reached, even closed, to the one that asked only.
+      const sent = store.addMessage({
+        from: target, to: asker.name, kind: 'reply', body: text, replyTo: decision, recipients: [asker],
+        idempotencyKey: 'decision:' + decision.id, decisionAnswer: true,
+      });
+      store.ack(target.id, { ids: [decision.id] });
+      return { message: sent, sender: asker };
+    });
+    bus.publish(sender.id, { ...message, readAt: null, autoAnswer: false });
+    return c.json<SendMessageResponse>({
+      message, recipients: [{ id: sender.id, name: sender.name, user: sender.user, status: statusOf(sender) }],
+    });
+  });
+
+  app.post('/v1/owner/key/rotate', (c) => c.json<OwnerKeyResponse>({ ownerKey: store.rotateOwnerKey(c.get('user').name) }));
+
+  // -- attention: what waits for one session, as counts ---------------------
+
+  /** How long a claimed background attempt keeps its question out of `mailSeq`. */
+  const IN_FLIGHT_MS = 180_000;
+
+  /**
+   * The one session that mentions something waiting for its person: the
+   * oldest of their open, online agent sessions that may take it from this
+   * sender, ties broken by id. Never more than one, so nothing is repeated
+   * across sessions, and nothing is assigned or delivered by choosing it.
+   */
+  const reminderSession = (rows: SessionRow[], eligible: (r: SessionRow) => boolean): SessionRow | null =>
+    rows.filter(eligible).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0] ?? null;
+
+  /** Counts only, never text: computed from what this session may already see, and which session is the one to remind. */
+  const attentionFor = (own: SessionRow): AttentionResponse => {
+    // Hooks may ask often: each policy is read once per call, however many tasks and tells share it.
+    const allowed = new Map<string, boolean>();
+    const memo = (key: string, check: () => boolean): boolean => {
+      if (!allowed.has(key)) allowed.set(key, check());
+      return allowed.get(key)!;
+    };
+    const takes = (r: SessionRow, sender: SessionRow, kind: MessageKind) =>
+      memo(`${r.id} ${sender.user} ${kind}`, () => mayReceive(r, sender, kind, null));
+    const accepts = (sender: SessionRow, kind: TellKind) =>
+      memo(`account ${sender.user} ${kind}`, () => accountAccepts(own.user, sender, kind));
+    const { unread, quiet, last, mail, returned } = store.unreadSummary(own.id, IN_FLIGHT_MS);
+    const user = own.user;
+    const live = store.listSessions({ user }).filter((r) =>
+      !r.closedAt && statusOf(r) === 'online' && !NOT_ROUTABLE.has(r.agent));
+    const senders = new Map<string, SessionRow | null>();
+    const senderOf = (id: string): SessionRow | null => {
+      if (!senders.has(id)) {
+        const row = store.getSession(id);
+        senders.set(id, row && store.getUser(row.user) ? row : null);
+      }
+      return senders.get(id)!;
+    };
+
+    const tasks: string[] = [];
+    for (const task of store.actionableTasksFor(user)) {
+      const sender = senderOf(task.fromSession);
+      // Someone no longer allowed to ask is not mentioned; the task stays in the manager.
+      if (!sender || !accepts(sender, 'request')) continue;
+      // The session it is for, only while it may still take requests from this sender.
+      const assigned = task.toSession ? live.find((r) => r.id === task.toSession && takes(r, sender, 'request')) : undefined;
+      const remind = assigned ?? reminderSession(live, (r) => takes(r, sender, 'request'));
+      // With its revision: a task back from "later" reads as new even if nobody looked while it was away.
+      if (remind?.id === own.id) tasks.push(`${task.id}:${task.status}:${task.revision}`);
+    }
+
+    const pending: string[] = [];
+    for (const tell of store.queuedRefsFor(user, ROUTING_LIMITS.queuedPerRecipient)) {
+      const sender = senderOf(tell.fromSession);
+      if (!sender || !accepts(sender, tell.kind)) continue;
+      // Another person's request from before tasks is never brought back.
+      if (tell.kind === 'request' && sender.user !== user) continue;
+      if (reminderSession(live, (r) => takes(r, sender, tell.kind))?.id === own.id) pending.push(tell.id);
+    }
+
+    // Decisions this session has shown its person, still unanswered, from someone they still take messages from.
+    // Decisions outlive inbox reads. Stream their stable sequence order
+    // into the digest so a long history doesn't build an array per probe.
+    const decisionHash = createHash('sha256');
+    let decisions = 0;
+    for (const d of store.readPendingDecisions(own.id)) {
+      const sender = senderOf(d.fromSession);
+      if (!sender || !accepts(sender, 'decision') || !takes(own, sender, 'decision')) continue;
+      decisionHash.update(d.id).update('\n');
+      decisions++;
+    }
+    const decisionVersion = decisionHash.digest('hex');
+
+    const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+    tasks.sort();
+    pending.sort();
+    return {
+      unread, quiet, tasks: tasks.length, pending: pending.length, decisions,
+      version: digest([last, unread, quiet, tasks, pending, decisionVersion]),
+      // Only what waits for the person's review: mail coming and going leaves it alone.
+      reviewVersion: digest([tasks, pending, decisionVersion]),
+      mailSeq: mail,
+      returnedSeq: returned,
+    };
+  };
+
+  // Reading it does not mark the session alive: a hook may poll it without keeping a dead session online.
+  app.get('/v1/sessions/:id/attention', (c) => c.json<AttentionResponse>(attentionFor(ownSession(c))));
 
   // Socket shutdown can finish before an awaited write or inbox wait resumes.
   // Signal these handlers before SQLite closes so they can finish without it.

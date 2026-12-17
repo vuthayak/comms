@@ -1,12 +1,17 @@
 import { ArrowRight, Check, Inbox, Route, Send } from 'lucide';
 import type { RoutingChange, RoutingData } from '../src/routing-controls.ts';
+import type { Tell } from '../src/protocol.ts';
+import { routeActivity } from './activity.ts';
 import { errorText } from './dialog.ts';
 import { agentName, avatar, button, copyButton, dropdown, el, icon, relative, select, stamp, toast } from './elements.ts';
 
 /** Load private mail only while its owner is looking at the routing view.
  * Keep it out of global state, persistent storage and task descriptions. */
-export function routingView(load: () => Promise<RoutingData>, update: (change: RoutingChange) => Promise<void>) {
+export function routingView(load: () => Promise<RoutingData>, update: (change: RoutingChange) => Promise<void>,
+  showRoute: (tell: Tell) => void, receipt?: Tell) {
   const area = el('div', 'routing', el('p', 'description', 'Loading routing…'));
+  const activity = routeActivity();
+  if (receipt) activity.show(receipt);
   let busy = false;
 
   let revision = 0;
@@ -23,7 +28,7 @@ export function routingView(load: () => Promise<RoutingData>, update: (change: R
     } catch (error) {
       if (!area.isConnected || reading !== revision) return;
       snapshot = undefined;
-      area.replaceChildren(el('p', 'error', errorText(error)), button('Try again', () => void refresh()));
+      area.replaceChildren(activity.view, el('p', 'error', errorText(error)), button('Try again', () => void refresh()));
     }
   }
 
@@ -95,10 +100,14 @@ export function routingView(load: () => Promise<RoutingData>, update: (change: R
     for (const tell of sent) {
       history.append(el('div', 'route-receipt',
         el('div', 'route-line', el('strong', '', '@' + tell.person), el('span', 'kind ' + tell.status, tell.status),
-          el('small', '', relative(tell.updatedAt)), copyButton(tell.id, 'Copy receipt ID ' + tell.id)),
+          el('small', '', relative(tell.updatedAt)),
+          (tell.status === 'delivered' || tell.status === 'queued') &&
+            button('Show on map', () => showRoute(tell), 'quiet', Route),
+          copyButton(tell.id, 'Copy receipt ID ' + tell.id)),
         el('small', '', tell.from.name + ' · ' + tell.kind + ' · ' + tell.reason)));
     }
-    area.replaceChildren(error, waiting, preference, history);
+    activity.sync(sent);
+    area.replaceChildren(activity.view, error, waiting, preference, history);
     if (problem) error.scrollIntoView({ block: 'nearest' });
   }
   // Other devices and sessions can change a queue while it's open.

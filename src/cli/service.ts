@@ -33,6 +33,8 @@ export interface ServiceStatus {
   workspace: string | null;
   /** Things told to you that wait for you to choose a session. */
   pending: number;
+  /** Approvals and unreleased task drafts. Never poll for task bodies. */
+  tasks?: number;
   /** The service starts when you log in. */
   login: boolean;
   state: ServiceState;
@@ -48,7 +50,7 @@ export interface ServiceStatus {
   error?: string;
 }
 
-type Health = Pick<ServiceStatus, 'state' | 'online' | 'workspace' | 'pending' | 'checkedAt' | 'retryAt' | 'user' | 'url' | 'error'>;
+type Health = Pick<ServiceStatus, 'state' | 'online' | 'workspace' | 'pending' | 'tasks' | 'checkedAt' | 'retryAt' | 'user' | 'url' | 'error'>;
 type Op = 'status' | 'open' | 'stop';
 
 const KEY = 'service.key';
@@ -370,7 +372,7 @@ export function createHealth(onChange: () => void = () => {}, options: { healthy
   let stopped = false;
 
   const set = (next: Health) => {
-    const changed = (['state', 'online', 'workspace', 'pending', 'user', 'url', 'error'] as const).some(k => next[k] !== current[k]);
+    const changed = (['state', 'online', 'workspace', 'pending', 'tasks', 'user', 'url', 'error'] as const).some(k => next[k] !== current[k]);
     current = next;
     if (changed) onChange();
   };
@@ -435,11 +437,11 @@ export function createHealth(onChange: () => void = () => {}, options: { healthy
     }
     const client = new HubClient({ ...login.config, timeoutMs: HUB_TIMEOUT_MS });
     try {
-      const { user, pending } = await client.connectionStatus();
+      const { user, pending, tasks } = await client.connectionStatus();
       if (outdated()) return;
       failures = 0;
       // An older hub does not count; it reads as none rather than fetching every message.
-      set({ ...base, state: 'online', online: true, pending: pending ?? 0, user: user.name });
+      set({ ...base, state: 'online', online: true, pending: pending ?? 0, tasks: tasks ?? 0, user: user.name });
       schedule(healthyMs, false);
     } catch (error) {
       if (outdated()) return;

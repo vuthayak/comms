@@ -74,7 +74,11 @@ describe('who may reach whom', () => {
     const web = await ben.session('web');
     await ana.client.setPolicy(policy({ receiveRequestsFrom: [] }));
     expect(await code(ben.client.send({ from: web.id, to: 'ana/api', kind: 'question', body: 'q' }))).toBeNull();
-    expect(await code(ben.client.send({ from: web.id, to: 'ana/api', kind: 'request', body: 'please deploy' }))).toBe('forbidden');
+    // Asking another person's agent to act is a task, which the same setting governs.
+    expect(await code(ben.client.send({ from: web.id, to: 'ana/api', kind: 'request', body: 'please deploy' }))).toBe('use_task');
+    const task = { from: web.id, kind: 'review', title: 'Deploy check', body: 'please check the deploy' } as const;
+    expect(await code(ben.client.createTask({ ...task, person: 'ana', requestId: 'request_1' }))).toBe('forbidden');
+    expect(await code(ben.client.createTask({ ...task, session: 'ana/api', requestId: 'request_2' }))).toBe('forbidden');
   });
 
   it('always lets a person’s own sessions reach each other', async () => {
@@ -111,11 +115,11 @@ describe('automatic answers', () => {
 
     const on = await setup(autoOn(['ben']));
     await on.ask();
-    await on.ask({ kind: 'request', body: 'deploy it' });
+    expect(await code(on.ask({ kind: 'request', body: 'deploy it' }))).toBe('use_task');
     await on.ask({ kind: 'note', body: 'fyi' });
     await on.ben.client.send({ from: on.web.id, to: '@ana', kind: 'question', body: 'anyone?' });
     expect((await on.inbox()).map((m) => [m.kind, m.to, m.autoAnswer])).toEqual([
-      ['question', 'ana/api', true], ['request', 'ana/api', false], ['note', 'ana/api', false], ['question', '@ana', false],
+      ['question', 'ana/api', true], ['note', 'ana/api', false], ['question', '@ana', false],
     ]);
   });
 
@@ -235,7 +239,7 @@ describe('audit regressions', () => {
     await ana.client.setPolicy(policy({ receiveFrom: [], receiveRequestsFrom: [] }));
     const asked = await ana.client.send({ from: api.id, to: 'cy/ops', kind: 'question', body: 'which port?' });
     // Quoting ana's message does not open her other sessions, or requests, or broadcasts.
-    expect(await code(cy.client.send({ from: ops.id, replyTo: asked.message.id, kind: 'request', body: 'deploy' }))).toBe('forbidden');
+    expect(await code(cy.client.send({ from: ops.id, replyTo: asked.message.id, kind: 'request', body: 'deploy' }))).toBe('use_task');
     expect(await code(cy.client.send({ from: ops.id, replyTo: asked.message.id, to: 'ana/other', body: 'hi' }))).toBe('forbidden');
     // To all of ana's sessions, only the one that asked hears the reply.
     const fanned = await cy.client.send({ from: ops.id, replyTo: asked.message.id, to: '@ana', body: 'hi' });
@@ -375,13 +379,15 @@ describe('per-session permissions', () => {
     await ana.client.setPolicy(policy({ receiveFrom: ['ben'] }));
     expect((await ana.client.getSessionPolicy(api.id)).policy).toEqual(policy({ receiveFrom: ['ben'], receiveRequestsFrom: [] }));
     expect(await code(cy.client.send({ from: other.id, to: 'ana/api', body: 'hi' }))).toBe('forbidden');
-    expect(await code(ben.client.send({ from: from.id, to: 'ana/api', kind: 'request', body: 'do it' }))).toBe('forbidden');
+    const task = (requestId: string) =>
+      ben.client.createTask({ from: from.id, session: 'ana/api', kind: 'tests', title: 'Run tests', body: 'run the api tests', requestId });
+    expect(await code(task('request_1'))).toBe('forbidden');
     expect((await ben.client.send({ from: from.id, to: 'ana/api', kind: 'question', body: 'ok?' })).recipients).toHaveLength(1);
 
     const reset = await ana.client.setSessionPolicy(api.id, {});
     expect(reset.overrides).toEqual({});
     expect(reset.policy).toEqual(policy({ receiveFrom: ['ben'] }));
-    expect((await ben.client.send({ from: from.id, to: 'ana/api', kind: 'request', body: 'do it' })).recipients).toHaveLength(1);
+    expect((await task('request_2')).task.to.session?.name).toBe('ana/api');
     expect((await ana.client.getPolicies()).overrides).toEqual({});
   });
 
@@ -439,7 +445,7 @@ describe('per-session permissions', () => {
     expect((await ana.client.getSessionPolicy(api.id)).policy).toEqual(closed);
     expect((await ana.client.getPolicies()).overrides).toEqual({ [api.id]: closed });
     expect(await code(ben.client.send({ from: from.id, to: 'ana/api', kind: 'question', body: 'q' }))).toBe('forbidden');
-    expect(await code(ben.client.send({ from: from.id, to: 'ana/api', kind: 'request', body: 'r' }))).toBe('forbidden');
+    expect(await code(ben.client.createTask({ from: from.id, session: 'ana/api', kind: 'review', title: 'r', body: 'r', requestId: 'request_1' }))).toBe('forbidden');
     expect((await ana.client.send({ from: web.id, to: 'ana/api', body: 'self' })).recipients).toHaveLength(1);
     const asked = await ana.client.send({ from: api.id, to: 'ben/from', kind: 'question', body: 'q?' });
     expect((await ben.client.send({ from: from.id, replyTo: asked.message.id, body: 'a' })).recipients.map((r) => r.name)).toEqual(['ana/api']);
@@ -465,5 +471,30 @@ describe('per-session permissions', () => {
       .filter((m) => m.from.user === HUB_SENDER.user && m.body.includes('ben/web'));
     expect(await notes(api.id, ana.client)).toHaveLength(1);
     expect(await notes(quiet.id, ana.client)).toHaveLength(0);
+  });
+});
+
+describe('saving from an older copy', () => {
+  it('refuses session settings saved against account defaults that changed meanwhile', async () => {
+    const ana = await person('ana');
+    await person('ben');
+    const api = await ana.session('api');
+    await ana.client.setPolicy(autoOn(['ben']));
+    // A panel opened now, before ana takes ben off.
+    const read = await ana.client.getSessionPolicy(api.id);
+    expect(read.defaults).toEqual(autoOn(['ben']));
+    await ana.client.setPolicy(autoOn([]));
+
+    // Its save would copy the old answer setting back into this session: refused.
+    const stale = { autoAnswer: read.defaults.autoAnswer };
+    expect(await code(ana.client.setSessionPolicy(api.id, stale, read.overrides, read.defaults))).toBe('conflict');
+    expect((await ana.client.getSessionPolicy(api.id)).overrides).toEqual({});
+
+    // Against what is current, it saves; and callers that send no defaults are unchanged.
+    const fresh = await ana.client.getSessionPolicy(api.id);
+    expect((await ana.client.setSessionPolicy(api.id, { receiveFrom: ['ben'] }, fresh.overrides, fresh.defaults)).overrides)
+      .toEqual({ receiveFrom: ['ben'] });
+    expect((await ana.client.setSessionPolicy(api.id, {})).overrides).toEqual({});
+    expect(await code(ana.client.setSessionPolicy(api.id, {}, { receiveFrom: ['ben'] }))).toBe('conflict');
   });
 });

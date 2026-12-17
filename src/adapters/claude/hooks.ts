@@ -11,6 +11,7 @@
  * add next to nothing to a tool call.
  */
 import { MCP_SERVER_NAME, TOOL_READ_INBOX } from '../../adapter.ts';
+import { reviewHint } from '../../attention.ts';
 import { claudePid, isAlive, processStart } from './process.ts';
 import { claudeSessionKey, readHookState, readRunState, writeHookState } from './state.ts';
 
@@ -75,23 +76,28 @@ export async function runClaudeHook(event: string, stdinText: string, options: H
     if (event === 'SessionStart') return NOTHING;
     const state = readRunState(pid, env);
     // No file, or one left by a server that died: comms is not running for this session.
-    if (!state || (hooks.key && state.key !== hooks.key) || !isAlive(state.serverPid) || state.unread.length === 0) return NOTHING;
+    if (!state || (hooks.key && state.key !== hooks.key) || !isAlive(state.serverPid)) return NOTHING;
 
     const waiting = state.unread.filter((u) => u.waiting);
-    const newest = Math.max(...state.unread.map((u) => u.seq));
+    const newest = Math.max(0, ...state.unread.map((u) => u.seq));
     const newestWaiting = Math.max(0, ...waiting.map((u) => u.seq));
 
     if (event === 'UserPromptSubmit') {
-      if (newest <= hooks.hintedSeq) return NOTHING;
-      writeHookState(pid, { ...hooks, hintedSeq: newest }, env);
-      return context(event, unreadHint(state.unread.length, waiting.length));
+      const returned = state.returnedId !== hooks.returnedId && state.unread.some(m => m.id === state.returnedId);
+      const mail = newest > hooks.hintedSeq || returned ? unreadHint(state.unread.length, waiting.length) : '';
+      const review = state.review?.version !== hooks.reviewVersion ? reviewHint(state.review) : '';
+      if (!mail && !review && state.review?.version === hooks.reviewVersion) return NOTHING;
+      writeHookState(pid, { ...hooks, hintedSeq: Math.max(hooks.hintedSeq, newest),
+        reviewVersion: state.review?.version, returnedId: state.returnedId }, env);
+      if (!mail && !review) return NOTHING;
+      return context(event, [mail, review].filter(Boolean).join(' '));
     }
 
     if (event === 'PostToolUse') {
       // The agent is already in its mailbox, and mid-turn only a waiting message is worth a nudge.
       if (input.tool_name?.startsWith(`mcp__${MCP_SERVER_NAME}__`)) return NOTHING;
       if (newestWaiting <= hooks.hintedSeq) return NOTHING;
-      writeHookState(pid, { ...hooks, hintedSeq: newest }, env);
+      writeHookState(pid, { ...hooks, hintedSeq: newest, returnedId: state.returnedId }, env);
       return context(event, unreadHint(state.unread.length, waiting.length));
     }
 

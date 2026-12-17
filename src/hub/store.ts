@@ -5,9 +5,10 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_POLICY, DisplayNameSchema, HUB_SENDER, PolicySchema, SessionPolicyOverridesSchema } from '../protocol.ts';
+import { DEFAULT_POLICY, DisplayNameSchema, HUB_SENDER, PolicySchema, SessionPolicyOverridesSchema, TASK_LIMITS } from '../protocol.ts';
 import type {
-  InboxMessage, Invite, Message, MessageKind, Policy, RegisterSessionRequest, Role, SessionPolicyOverrides, TellKind, TellStatus,
+  InboxMessage, Invite, Message, MessageKind, Policy, RegisterSessionRequest, Role, SessionPolicyOverrides, TaskKind, TaskStatus,
+  TellKind, TellStatus,
   UpdateSessionRequest, User, Work,
 } from '../protocol.ts';
 
@@ -52,8 +53,22 @@ export interface NewMessage {
   auto?: boolean;
   /** Ids of the recipient sessions whose user lets a read-only copy answer this one. */
   autoAnswer?: Set<string>;
+  /**
+   * Of those, the ones marked for a background answer to a quiet (routed or
+   * passive) question. Only these may answer a quiet question automatically.
+   */
+  background?: Set<string>;
   /** Delivered by `tell` to a session the hub chose. */
   routed?: boolean;
+  /**
+   * False when a reply in a quiet conversation reaches someone who was not part
+   * of it: it is then an ordinary message. It can only take quiet away.
+   */
+  quiet?: false;
+  /** The person's answer to a decision. Set only by the hub's owner route; it is always quiet. */
+  decisionAnswer?: true;
+  /** A hub notice about this task. */
+  task?: string;
 }
 
 /** A tell as stored. The body is kept only while the tell is queued. */
@@ -220,16 +235,33 @@ const SESSION_COLUMNS = `id, name, user, key, agent, repo, branch, dir, host, su
   created_at AS createdAt, last_seen_at AS lastSeenAt, closed_at AS closedAt`;
 
 const MESSAGE_COLUMNS = `m.seq, m.id, m.thread, m.reply_to, m.from_session, m.from_name, m.from_user,
-  m.from_agent, m.to_addr, m.kind, m.body, m.auto, m.routed, m.created_at`;
+  m.from_agent, m.to_addr, m.kind, m.body, m.auto, m.routed, m.passive, m.decision_answer, m.task, m.created_at`;
+
+/** SQL condition on message `m`: quiet mail, which never wakes anyone. Decisions are quiet too. */
+const QUIET = `(m.routed = 1 OR m.passive = 1 OR m.kind = 'decision')`;
+
+/** SQL condition on message `m` (a decision): the person has answered it. */
+const DECISION_ANSWERED = `EXISTS (SELECT 1 FROM messages x WHERE x.reply_to = m.id AND x.decision_answer = 1)`;
+
+/**
+ * SQL condition on a delivery `d` of message `m`: not a request from someone
+ * else. Those are tasks now; older ones stay in history but are never handed
+ * to an agent as something to act on.
+ */
+const NOT_FOREIGN_REQUEST = `NOT (m.kind = 'request' AND m.from_user <> (SELECT s.user FROM sessions s WHERE s.id = d.session_id))`;
 
 /** SQL condition, taking the user's name twice: the user sent message `m`, or one of their sessions received it. */
 const VISIBLE_TO_USER = `(m.from_user = ? OR EXISTS (
   SELECT 1 FROM deliveries d JOIN sessions s ON s.id = d.session_id
   WHERE d.message_seq = m.seq AND s.user = ?))`;
 
-/** SQL condition, taking the session id twice: the session sent message `m`, or received it. */
+/**
+ * SQL condition, taking the session id twice: the session sent message `m`, or
+ * received it. A request another person sent before tasks is not shown to an
+ * agent session, as in its inbox; the account's own view keeps it.
+ */
 const VISIBLE_TO_SESSION = `(m.from_session = ? OR EXISTS (
-  SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.session_id = ?))`;
+  SELECT 1 FROM deliveries d WHERE d.message_seq = m.seq AND d.session_id = ? AND ${NOT_FOREIGN_REQUEST}))`;
 
 interface MessageRecord {
   seq: number;
@@ -245,9 +277,18 @@ interface MessageRecord {
   body: string;
   auto: number | null;
   routed?: number | null;
+  passive?: number | null;
+  decision_answer?: number | null;
+  task?: string | null;
   created_at: string;
   read_at?: string | null;
   auto_answer?: number | null;
+  background?: number | null;
+}
+
+/** Whether a delivery may be answered automatically: marked, and for quiet mail marked for the background. */
+function marked(r: { auto_answer?: number | null; background?: number | null; quiet: number } | undefined): boolean {
+  return r?.auto_answer === 1 && (r.quiet !== 1 || r.background === 1);
 }
 
 function toMessage(r: MessageRecord): Message {
@@ -262,6 +303,9 @@ function toMessage(r: MessageRecord): Message {
     body: r.body,
     auto: r.auto === 1,
     ...(r.routed === 1 ? { routed: true } : {}),
+    ...(r.passive === 1 ? { passive: true } : {}),
+    ...(r.decision_answer === 1 ? { decisionAnswer: true } : {}),
+    ...(r.task ? { task: r.task } : {}),
     createdAt: r.created_at,
   };
 }
@@ -307,6 +351,138 @@ const TELL_COLUMNS = `id, from_session AS fromSession, from_name AS fromName, fr
 
 const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
+const TASK_SCHEMA = `
+CREATE TABLE IF NOT EXISTS owner_keys (
+  user        TEXT PRIMARY KEY REFERENCES users(name),
+  key_hash    TEXT NOT NULL UNIQUE,
+  created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id               TEXT PRIMARY KEY,
+  from_session     TEXT NOT NULL,
+  from_name        TEXT NOT NULL,
+  from_user        TEXT NOT NULL,
+  to_user          TEXT NOT NULL,
+  to_session       TEXT,
+  to_name          TEXT,
+  kind             TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  body             TEXT,
+  instructions     TEXT,
+  suggested_files  TEXT NOT NULL,
+  request_id       TEXT NOT NULL,
+  payload_hash     TEXT NOT NULL,
+  status           TEXT NOT NULL,
+  reason           TEXT NOT NULL,
+  edited           INTEGER NOT NULL DEFAULT 0,
+  revision         INTEGER NOT NULL DEFAULT 1,
+  approved_by      TEXT,
+  route_reason     TEXT NOT NULL,
+  route_candidates TEXT NOT NULL,
+  run_id           TEXT,
+  runner           TEXT,
+  claimed_at       TEXT,
+  lease_until      TEXT,
+  retries          INTEGER NOT NULL DEFAULT 0,
+  result           TEXT,
+  result_hash      TEXT,
+  later_until      TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  expires_at       TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_request ON tasks(from_session, request_id);
+CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(to_user, status, updated_at);
+CREATE INDEX IF NOT EXISTS tasks_from ON tasks(from_user, created_at);
+CREATE INDEX IF NOT EXISTS tasks_open ON tasks(expires_at) WHERE status IN ('proposed', 'approved', 'running', 'ready');
+`;
+
+const TASK_COLUMNS = `id, from_session AS fromSession, from_name AS fromName, from_user AS fromUser, to_user AS toUser,
+  to_session AS toSession, to_name AS toName, kind, title, body, instructions, suggested_files AS suggestedFiles,
+  request_id AS requestId, payload_hash AS payloadHash, status, reason, edited, revision, approved_by AS approvedBy,
+  route_reason AS routeReason, route_candidates AS routeCandidates, run_id AS runId, runner, claimed_at AS claimedAt,
+  lease_until AS leaseUntil, retries, result, result_hash AS resultHash, later_until AS laterUntil,
+  created_at AS createdAt, updated_at AS updatedAt, expires_at AS expiresAt`;
+
+/** Statuses a task can still change from. */
+export const OPEN_TASK = ['proposed', 'approved', 'running', 'ready'] as const;
+
+/** Sort key for task lists: open, then failed (which may run again), then ended. */
+const TASK_GROUP = `CASE WHEN status IN ('proposed', 'approved', 'running', 'ready') THEN 0 WHEN status = 'failed' THEN 1 ELSE 2 END`;
+
+/** A task as stored. Text is kept only while it can still matter. */
+export interface TaskRow {
+  id: string;
+  fromSession: string;
+  fromName: string;
+  fromUser: string;
+  toUser: string;
+  toSession: string | null;
+  toName: string | null;
+  kind: TaskKind;
+  title: string;
+  body: string | null;
+  instructions: string | null;
+  /** JSON array of strings. */
+  suggestedFiles: string;
+  requestId: string;
+  payloadHash: string;
+  status: TaskStatus;
+  reason: string;
+  edited: number;
+  revision: number;
+  approvedBy: 'owner' | 'standing' | null;
+  routeReason: string;
+  /** JSON array of { id, name }. */
+  routeCandidates: string;
+  runId: string | null;
+  runner: string | null;
+  claimedAt: string | null;
+  leaseUntil: string | null;
+  retries: number;
+  /** JSON TaskResult. */
+  result: string | null;
+  resultHash: string | null;
+  laterUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface NewTask {
+  from: SessionRow;
+  toUser: string;
+  to: SessionRow | null;
+  kind: TaskKind;
+  title: string;
+  body: string;
+  suggestedFiles: string[];
+  requestId: string;
+  payloadHash: string;
+  routeReason: string;
+  routeCandidates: { id: string; name: string }[];
+}
+
+/** Columns a transition may set. */
+type TaskChange = Partial<Pick<TaskRow, 'toSession' | 'toName' | 'body' | 'suggestedFiles' | 'instructions' | 'status' | 'reason' | 'edited' |
+  'approvedBy' | 'runId' | 'runner' | 'claimedAt' | 'leaseUntil' | 'retries' | 'result' | 'resultHash' | 'laterUntil' | 'expiresAt'>>;
+
+const TASK_CHANGE_COLUMNS: Record<keyof TaskChange, string> = {
+  toSession: 'to_session', toName: 'to_name', body: 'body', suggestedFiles: 'suggested_files', instructions: 'instructions', status: 'status', reason: 'reason',
+  edited: 'edited', approvedBy: 'approved_by', runId: 'run_id', runner: 'runner', claimedAt: 'claimed_at',
+  leaseUntil: 'lease_until', retries: 'retries', result: 'result', resultHash: 'result_hash', laterUntil: 'later_until',
+  expiresAt: 'expires_at',
+};
+
+/** What a transition requires of the row as it is now. */
+export interface TaskGuard {
+  status: readonly TaskStatus[];
+  revision?: number;
+  runId?: string;
+  /** The run's lease has not run out. */
+  leased?: boolean;
+}
+
 export function randomId(prefix: string, length = 12): string {
   const bytes = randomBytes(length);
   let out = '';
@@ -314,7 +490,7 @@ export function randomId(prefix: string, length = 12): string {
   return `${prefix}_${out}`;
 }
 
-export function newToken(kind: 'u' | 'a'): string {
+export function newToken(kind: 'u' | 'a' | 'o'): string {
   return `comms_${kind}_${randomBytes(24).toString('base64url')}`;
 }
 
@@ -365,6 +541,37 @@ export class Store {
     // Hubs created before routing.
     if (!has('messages', 'routed')) this.db.exec('ALTER TABLE messages ADD COLUMN routed INTEGER NOT NULL DEFAULT 0');
     this.db.exec(TELL_SCHEMA);
+    // Hubs created before delegation.
+    if (!has('messages', 'task')) this.db.exec('ALTER TABLE messages ADD COLUMN task TEXT');
+    this.db.exec(TASK_SCHEMA);
+    // Hubs created before quiet replies and background answers.
+    // In one transaction, so a crash or a busy database leaves all of it or none, and the next start retries:
+    // what was already said in conversations that started routed is quiet too, so nothing from before
+    // wakes anyone after the upgrade. No delivery is marked for the background.
+    if (!has('messages', 'passive') || !has('deliveries', 'background')) {
+      this.transaction(() => {
+        if (!has('messages', 'passive')) {
+          this.db.exec('ALTER TABLE messages ADD COLUMN passive INTEGER NOT NULL DEFAULT 0');
+          this.db.exec(`WITH RECURSIVE quiet(id) AS (
+                          SELECT id FROM messages WHERE routed = 1
+                          UNION SELECT m.id FROM messages m JOIN quiet q ON m.reply_to = q.id)
+                        UPDATE messages SET passive = 1 WHERE routed = 0 AND id IN (SELECT id FROM quiet)`);
+        }
+        if (!has('deliveries', 'background')) this.db.exec('ALTER TABLE deliveries ADD COLUMN background INTEGER NOT NULL DEFAULT 0');
+      });
+    }
+    // Hubs created before decisions.
+    if (!has('messages', 'decision_answer')) this.db.exec('ALTER TABLE messages ADD COLUMN decision_answer INTEGER NOT NULL DEFAULT 0');
+    // At most one answer per decision, and a quick "is it answered".
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS messages_decision_answer ON messages(reply_to) WHERE decision_answer = 1');
+    // One background attempt per session and question, kept across restarts.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS auto_attempts (
+      session_id   TEXT NOT NULL,
+      message_seq  INTEGER NOT NULL,
+      claimed_at   TEXT NOT NULL,
+      finished_at  TEXT,
+      PRIMARY KEY (session_id, message_seq))`);
+    this.expireTells();
   }
 
   // -- hub settings ----------------------------------------------------------
@@ -496,10 +703,20 @@ export class Store {
     return this.getSessionOverrides(sessionId);
   }
 
-  /** setSessionOverrides, only if the session's settings are still `expected`. Null when they changed meanwhile. */
-  setSessionOverridesIf(sessionId: string, overrides: SessionPolicyOverrides, expected: SessionPolicyOverrides): SessionPolicyOverrides | null {
-    return this.transaction(() =>
-      sameValue(this.getSessionOverrides(sessionId), expected) ? this.setSessionOverrides(sessionId, overrides) : null);
+  /**
+   * setSessionOverrides, only if the session's settings are still `expected`
+   * and its account policy still `expectedDefaults`, when given. Null when
+   * either changed meanwhile.
+   */
+  setSessionOverridesIf(
+    session: { id: string; user: string }, overrides: SessionPolicyOverrides,
+    expected?: SessionPolicyOverrides, expectedDefaults?: Policy,
+  ): SessionPolicyOverrides | null {
+    return this.transaction(() => {
+      if (expected !== undefined && !sameValue(this.getSessionOverrides(session.id), expected)) return null;
+      if (expectedDefaults !== undefined && !sameValue(this.getPolicy(session.user), expectedDefaults)) return null;
+      return this.setSessionOverrides(session.id, overrides);
+    });
   }
 
   /** Every session of this user that has its own settings, by session ID. */
@@ -541,11 +758,12 @@ export class Store {
   /** Whether this session's copy of a message was marked for an automatic answer. */
   autoAnswerFor(sessionId: string, messageSeq: number): boolean {
     const row = this.db
-      .prepare(`SELECT d.auto_answer FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-                WHERE d.session_id = ? AND d.message_seq = ? AND m.routed = 0`)
-      .get(sessionId, messageSeq) as { auto_answer: number } | undefined;
-    // A routed message is never answered automatically, whatever an older row says.
-    return row?.auto_answer === 1;
+      .prepare(`SELECT d.auto_answer, d.background, ${QUIET} AS quiet FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+                WHERE d.session_id = ? AND d.message_seq = ?`)
+      .get(sessionId, messageSeq) as { auto_answer: number; background: number; quiet: number } | undefined;
+    // Quiet mail is answered automatically only if marked for the background
+    // when delivered; an older routed row marked otherwise never is.
+    return marked(row);
   }
 
   /**
@@ -677,12 +895,25 @@ export class Store {
   }
 
   /** Replaces the user's token. The old one stops working at once. */
+  /**
+   * Replaces the user's account token. Their owner key goes with it, in the
+   * same transaction: whoever held the old login may hold the key too, and a
+   * replaced login must not leave a way to approve tasks. They claim a new key.
+   */
   rotateToken(name: string): string | null {
-    const token = newToken('u');
-    const result = this.db
-      .prepare('UPDATE users SET token_hash = ? WHERE name = ? AND revoked_at IS NULL')
-      .run(hashToken(token), name);
-    return result.changes > 0 ? token : null;
+    return this.transaction(() => {
+      const token = newToken('u');
+      const result = this.db
+        .prepare('UPDATE users SET token_hash = ? WHERE name = ? AND revoked_at IS NULL')
+        .run(hashToken(token), name);
+      if (result.changes === 0) return null;
+      this.clearOwnerKey(name);
+      return token;
+    });
+  }
+
+  hasOwnerKey(user: string): boolean {
+    return this.db.prepare('SELECT 1 FROM owner_keys WHERE user = ?').get(user) !== undefined;
   }
 
   /** Ends the user's access and closes their sessions. Their messages stay in the log. */
@@ -694,6 +925,8 @@ export class Store {
       this.db.prepare('UPDATE sessions SET closed_at = ? WHERE user = ? AND closed_at IS NULL').run(at, name);
       // Nothing waits for, or from, someone who is gone.
       this.expireTellsOf(name);
+      this.endTasksOf(name);
+      this.db.prepare('DELETE FROM owner_keys WHERE user = ?').run(name);
       return true;
     });
   }
@@ -823,11 +1056,14 @@ export class Store {
     return this.transaction(() => {
       const id = randomId('m');
       const thread = input.replyTo ? input.replyTo.thread : id;
+      // Quiet all the way back: an answer to a routed or quiet message is quiet too. Set here only, never by a sender.
+      const passive = input.decisionAnswer === true
+        || (input.quiet !== false && input.replyTo !== null && (input.replyTo.routed === true || input.replyTo.passive === true));
       const createdAt = this.timestamp();
       const result = this.db
         .prepare(
-          `INSERT INTO messages (id, thread, reply_to, from_session, from_name, from_user, from_agent, to_addr, kind, body, auto, routed, created_at, idem_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, thread, reply_to, from_session, from_name, from_user, from_agent, to_addr, kind, body, auto, routed, passive, decision_answer, task, created_at, idem_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -842,12 +1078,18 @@ export class Store {
           input.body,
           input.auto ? 1 : 0,
           input.routed ? 1 : 0,
+          passive ? 1 : 0,
+          input.decisionAnswer ? 1 : 0,
+          input.task ?? null,
           createdAt,
           input.idempotencyKey ?? null,
         );
       const seq = Number(result.lastInsertRowid);
-      const deliver = this.db.prepare('INSERT OR IGNORE INTO deliveries (session_id, message_seq, auto_answer) VALUES (?, ?, ?)');
-      for (const recipient of input.recipients) deliver.run(recipient.id, seq, input.autoAnswer?.has(recipient.id) ? 1 : 0);
+      const deliver = this.db.prepare('INSERT OR IGNORE INTO deliveries (session_id, message_seq, auto_answer, background) VALUES (?, ?, ?, ?)');
+      for (const recipient of input.recipients) {
+        const auto = input.autoAnswer?.has(recipient.id) === true;
+        deliver.run(recipient.id, seq, auto ? 1 : 0, auto && input.background?.has(recipient.id) ? 1 : 0);
+      }
       return {
         id,
         seq,
@@ -859,6 +1101,9 @@ export class Store {
         body: input.body,
         auto: input.auto === true,
         ...(input.routed ? { routed: true } : {}),
+        ...(passive ? { passive: true } : {}),
+        ...(input.decisionAnswer ? { decisionAnswer: true as const } : {}),
+        ...(input.task ? { task: input.task } : {}),
         createdAt,
       };
     });
@@ -883,19 +1128,125 @@ export class Store {
   inbox(sessionId: string, query: { unread: boolean; after: number; limit: number }): InboxMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT ${MESSAGE_COLUMNS}, d.read_at, d.auto_answer FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-         WHERE d.session_id = ? AND d.message_seq > ? ${query.unread ? 'AND d.read_at IS NULL' : ''}
+        `SELECT ${MESSAGE_COLUMNS}, d.read_at, d.auto_answer, d.background FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+         WHERE d.session_id = ? AND d.message_seq > ? ${query.unread ? 'AND d.read_at IS NULL' : ''} AND ${NOT_FOREIGN_REQUEST}
          ORDER BY d.message_seq LIMIT ?`,
       )
       .all(sessionId, query.after, query.limit) as unknown as MessageRecord[];
-    return rows.map((r) => ({ ...toMessage(r), readAt: r.read_at ?? null, autoAnswer: r.auto_answer === 1 && (r.routed ?? 0) === 0 }));
+    return rows.map((r) => {
+      // The same as QUIET.
+      const quiet = r.routed === 1 || r.passive === 1 || r.kind === 'decision' ? 1 : 0;
+      const background = quiet === 1 && marked({ ...r, quiet });
+      return { ...toMessage(r), readAt: r.read_at ?? null, autoAnswer: marked({ ...r, quiet }), ...(background ? { background: true } : {}) };
+    });
   }
 
   unreadCount(sessionId: string): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS n FROM deliveries WHERE session_id = ? AND read_at IS NULL')
+      .prepare(`SELECT COUNT(*) AS n FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST}`)
       .get(sessionId) as { n: number };
     return Number(row.n);
+  }
+
+  // -- decisions -------------------------------------------------------------
+
+  /** Whether the person has answered this decision. */
+  decisionAnswered(messageId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM messages WHERE reply_to = ? AND decision_answer = 1').get(messageId) !== undefined;
+  }
+
+  /**
+   * Decisions waiting for a person's answer, oldest first, each with the one
+   * session it reached: any of their sessions, closed ones included, read or not.
+   * Only those `keep` accepts count toward `limit`, so decisions the person can
+   * no longer answer never crowd out ones they can.
+   */
+  pendingDecisionsFor(user: string, limit: number, keep: (message: Message, sessionId: string) => boolean): Message[] {
+    const page = this.db.prepare(`SELECT ${MESSAGE_COLUMNS}, d.session_id AS target FROM messages m
+                JOIN deliveries d ON d.message_seq = m.seq JOIN sessions s ON s.id = d.session_id
+                WHERE m.kind = 'decision' AND s.user = ? AND m.seq > ? AND NOT ${DECISION_ANSWERED}
+                ORDER BY m.seq LIMIT 200`);
+    const out: Message[] = [];
+    let after = 0;
+    for (;;) {
+      const rows = page.all(user, after) as unknown as (MessageRecord & { target: string })[];
+      for (const r of rows) {
+        const message = toMessage(r);
+        if (keep(message, r.target)) out.push(message);
+        if (out.length >= limit) return out;
+      }
+      if (rows.length < 200) return out;
+      after = Number(rows[rows.length - 1]!.seq);
+    }
+  }
+
+  /** Decisions this session has read and its person has not answered: who sent each, for a policy check. */
+  readPendingDecisions(sessionId: string): Iterable<{ id: string; fromSession: string }> {
+    return this.db
+      .prepare(`SELECT m.id, m.from_session AS fromSession FROM messages m JOIN deliveries d ON d.message_seq = m.seq
+                WHERE d.session_id = ? AND m.kind = 'decision' AND d.read_at IS NOT NULL AND NOT ${DECISION_ANSWERED}
+                ORDER BY m.seq`)
+      .iterate(sessionId) as unknown as Iterable<{ id: string; fromSession: string }>;
+  }
+
+  /**
+   * What is unread for a session, without any text: how many, how many of
+   * those are quiet, and the newest one's seq. The same messages its inbox
+   * shows.
+   *  - mail: the newest, leaving out questions a background copy is working
+   *    on (claimed within `inFlightMs`, not finished) or has answered.
+   *  - returned: when, in ms, the latest still-unread, unanswered question was
+   *    given back: at its finish, or for a copy that never finished,
+   *    `inFlightMs` after its claim. It only rises as time passes, so a client
+   *    can mention each one once. 0 when there is none.
+   */
+  unreadSummary(sessionId: string, inFlightMs: number): { unread: number; quiet: number; last: number; mail: number; returned: number } {
+    const now = this.now().getTime();
+    const since = new Date(now - inFlightMs).toISOString();
+    // As hasReplied: a reply from this session that reached the one who asked, not one sent elsewhere.
+    const answered = `EXISTS (SELECT 1 FROM messages r JOIN deliveries rd ON rd.message_seq = r.seq
+      WHERE r.from_session = d.session_id AND r.reply_to = m.id AND r.kind = 'reply' AND rd.session_id = m.from_session)`;
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN ${QUIET} THEN 1 ELSE 0 END), 0) AS quiet, COALESCE(MAX(d.message_seq), 0) AS last,
+                  COALESCE(MAX(CASE WHEN EXISTS (SELECT 1 FROM auto_attempts a WHERE a.session_id = d.session_id AND a.message_seq = d.message_seq
+                    AND ((a.finished_at IS NULL AND a.claimed_at > ?) OR ${answered})) THEN NULL ELSE d.message_seq END), 0) AS mail
+                FROM deliveries d JOIN messages m ON m.seq = d.message_seq
+                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST}`)
+      .get(since, sessionId) as { n: number; quiet: number; last: number; mail: number };
+    const attempts = this.db
+      .prepare(`SELECT a.claimed_at AS claimedAt, a.finished_at AS finishedAt FROM auto_attempts a
+                JOIN deliveries d ON d.session_id = a.session_id AND d.message_seq = a.message_seq
+                JOIN messages m ON m.seq = d.message_seq
+                WHERE a.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST} AND NOT ${answered}
+                  AND (a.finished_at IS NOT NULL OR a.claimed_at <= ?)`)
+      .all(sessionId, since) as { claimedAt: string; finishedAt: string | null }[];
+    let returned = 0;
+    for (const a of attempts) {
+      const at = a.finishedAt ? Date.parse(a.finishedAt) : Date.parse(a.claimedAt) + inFlightMs;
+      if (at > returned) returned = at;
+    }
+    return { unread: Number(row.n), quiet: Number(row.quiet), last: Number(row.last), mail: Number(row.mail), returned };
+  }
+
+  /** Records this session's one background attempt at a question. False if it already had one. */
+  claimAttempt(sessionId: string, messageSeq: number): boolean {
+    return this.db.prepare('INSERT OR IGNORE INTO auto_attempts (session_id, message_seq, claimed_at) VALUES (?, ?, ?)')
+      .run(sessionId, messageSeq, this.timestamp()).changes === 1;
+  }
+
+  /**
+   * Ends a claimed attempt. It stays recorded, so the question is never
+   * attempted again. Each of a session's finishes gets its own millisecond,
+   * so every one moves `returned`.
+   */
+  finishAttempt(sessionId: string, messageSeq: number): boolean {
+    return this.transaction(() => {
+      const latest = this.db.prepare('SELECT MAX(finished_at) AS at FROM auto_attempts WHERE session_id = ?').get(sessionId) as { at: string | null };
+      const at = Math.max(this.now().getTime(), latest.at ? Date.parse(latest.at) + 1 : 0);
+      return this.db.prepare(`UPDATE auto_attempts SET finished_at = ? WHERE session_id = ? AND message_seq = ? AND finished_at IS NULL`)
+        .run(new Date(at).toISOString(), sessionId, messageSeq).changes === 1;
+    });
   }
 
   /** Marks messages read for one session. Returns how many changed. */
@@ -1038,6 +1389,11 @@ export class Store {
       .prepare(`UPDATE tells SET status = 'expired', body = NULL, reason = 'not delivered in time', updated_at = ?
                 WHERE status = 'queued' AND expires_at <= ?`)
       .run(this.timestamp(), this.timestamp());
+    // Requests to someone else wait as tasks now, never as tells.
+    this.db
+      .prepare(`UPDATE tells SET status = 'expired', body = NULL, reason = 'requests to other people are tasks now', updated_at = ?
+                WHERE status = 'queued' AND kind = 'request' AND from_user <> to_user`)
+      .run(this.timestamp());
   }
 
   /** Queued tells for a person, oldest first. */
@@ -1045,6 +1401,14 @@ export class Store {
     return this.db
       .prepare(`SELECT ${TELL_COLUMNS} FROM tells WHERE to_user = ? AND status = 'queued' AND expires_at > ? ORDER BY created_at, rowid LIMIT ?`)
       .all(user, this.timestamp(), limit) as unknown as TellRow[];
+  }
+
+  /** The person's waiting tells, without their text: who sent them and what kind. */
+  queuedRefsFor(user: string, limit: number): { id: string; fromSession: string; fromUser: string; kind: TellRow['kind'] }[] {
+    return this.db
+      .prepare(`SELECT id, from_session AS fromSession, from_user AS fromUser, kind FROM tells
+                WHERE to_user = ? AND status = 'queued' AND expires_at > ? ORDER BY created_at, rowid LIMIT ?`)
+      .all(user, this.timestamp(), limit) as unknown as { id: string; fromSession: string; fromUser: string; kind: TellRow['kind'] }[];
   }
 
   countQueued(toUser: string, fromUser?: string): number {
@@ -1108,6 +1472,177 @@ export class Store {
   }
 
   /** Expires every queued tell from or to a removed user, and drops the bodies. */
+  // -- owner keys --------------------------------------------------------------
+
+  /** The account's first owner key, or null when it has one already. */
+  claimOwnerKey(user: string): string | null {
+    const key = newToken('o');
+    const result = this.db
+      .prepare('INSERT OR IGNORE INTO owner_keys (user, key_hash, created_at) VALUES (?, ?, ?)')
+      .run(user, hashToken(key), this.timestamp());
+    return result.changes === 1 ? key : null;
+  }
+
+  /** Replaces the account's owner key. The old one stops working at once. */
+  rotateOwnerKey(user: string): string {
+    const key = newToken('o');
+    this.db
+      .prepare(`INSERT INTO owner_keys (user, key_hash, created_at) VALUES (?, ?, ?)
+                ON CONFLICT(user) DO UPDATE SET key_hash = excluded.key_hash, created_at = excluded.created_at`)
+      .run(user, hashToken(key), this.timestamp());
+    return key;
+  }
+
+  clearOwnerKey(user: string): boolean {
+    return this.db.prepare('DELETE FROM owner_keys WHERE user = ?').run(user).changes === 1;
+  }
+
+  /** The user an owner key belongs to. Never an account token. */
+  userByOwnerKey(key: string): User | null {
+    const row = this.db
+      .prepare(`SELECT u.name, u.display_name AS displayName, u.created_at AS createdAt, u.role FROM owner_keys k
+                JOIN users u ON u.name = k.user WHERE k.key_hash = ? AND u.revoked_at IS NULL`)
+      .get(hashToken(key)) as User | undefined;
+    return row ?? null;
+  }
+
+  // -- tasks -------------------------------------------------------------------
+
+  createTask(input: NewTask): TaskRow {
+    const id = randomId('k');
+    const at = this.timestamp();
+    const expires = new Date(this.now().getTime() + TASK_LIMITS.proposedDays * 86_400_000).toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO tasks (id, from_session, from_name, from_user, to_user, to_session, to_name, kind, title, body,
+           suggested_files, request_id, payload_hash, status, reason, route_reason, route_candidates, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id, input.from.id, input.from.name, input.from.user, input.toUser, input.to?.id ?? null, input.to?.name ?? null,
+        input.kind, input.title, input.body, JSON.stringify(input.suggestedFiles), input.requestId, input.payloadHash,
+        'waiting for ' + input.toUser, input.routeReason, JSON.stringify(input.routeCandidates), at, at, expires,
+      );
+    return this.getTask(id)!;
+  }
+
+  getTask(id: string): TaskRow | null {
+    return (this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).get(id) as TaskRow | undefined) ?? null;
+  }
+
+  taskByRequest(fromSession: string, requestId: string): TaskRow | null {
+    return (this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE from_session = ? AND request_id = ?`)
+      .get(fromSession, requestId) as TaskRow | undefined) ?? null;
+  }
+
+  /** A requester's tasks, newest first; only one session's when given. */
+  /** Open tasks first, then failed ones, then history, newest first within each, so a long history never hides a waiting task. */
+  tasksFrom(user: string, session: string | null, limit: number): TaskRow[] {
+    return (session
+      ? this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE from_user = ? AND from_session = ? ORDER BY ${TASK_GROUP}, created_at DESC, rowid DESC LIMIT ?`)
+        .all(user, session, limit)
+      : this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE from_user = ? ORDER BY ${TASK_GROUP}, created_at DESC, rowid DESC LIMIT ?`)
+        .all(user, limit)) as unknown as TaskRow[];
+  }
+
+  /**
+   * Tasks for a person: open ones first, then failed ones, then history, most
+   * recently changed first within each. Put off for later ones are left out
+   * unless asked for.
+   */
+  tasksFor(user: string, query: { status?: TaskStatus; session?: string; includeLater: boolean; limit: number }): TaskRow[] {
+    const where = ['to_user = ?'];
+    const args: (string | number)[] = [user];
+    if (query.status) { where.push('status = ?'); args.push(query.status); }
+    if (query.session) { where.push('to_session = ?'); args.push(query.session); }
+    if (!query.includeLater) { where.push('(later_until IS NULL OR later_until <= ?)'); args.push(this.timestamp()); }
+    args.push(query.limit);
+    return this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${where.join(' AND ')} ORDER BY ${TASK_GROUP}, updated_at DESC, rowid DESC LIMIT ?`)
+      .all(...args) as unknown as TaskRow[];
+  }
+
+  /** Tasks asking something of the person now: proposed or ready, not expired, not put off. */
+  actionableTasksFor(user: string): Pick<TaskRow, 'id' | 'status' | 'revision' | 'toSession' | 'fromSession' | 'fromUser'>[] {
+    const at = this.timestamp();
+    return this.db
+      .prepare(`SELECT id, status, revision, to_session AS toSession, from_session AS fromSession, from_user AS fromUser FROM tasks
+                WHERE to_user = ? AND status IN ('proposed', 'ready') AND expires_at > ? AND (later_until IS NULL OR later_until <= ?)
+                ORDER BY id`)
+      .all(user, at, at) as unknown as Pick<TaskRow, 'id' | 'status' | 'revision' | 'toSession' | 'fromSession' | 'fromUser'>[];
+  }
+
+  /** Open tasks from one person, to one person, or between two. */
+  countOpenTasks(query: { from?: string; to?: string }): number {
+    const where = [`status IN ('proposed', 'approved', 'running', 'ready')`];
+    const args: string[] = [];
+    if (query.from) { where.push('from_user = ?'); args.push(query.from); }
+    if (query.to) { where.push('to_user = ?'); args.push(query.to); }
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE ${where.join(' AND ')}`).get(...args) as { n: number };
+    return Number(row.n);
+  }
+
+  /** Tasks waiting on the person: to approve, or to release. */
+  countTasksAwaiting(user: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM tasks WHERE to_user = ? AND status IN ('proposed', 'ready') AND expires_at > ?
+                AND (later_until IS NULL OR later_until <= ?)`)
+      .get(user, this.timestamp(), this.timestamp()) as { n: number };
+    return Number(row.n);
+  }
+
+  /**
+   * One guarded transition: applied only if the row still matches the guard,
+   * and then its revision goes up by one. Null when something changed first.
+   */
+  updateTask(id: string, guard: TaskGuard, change: TaskChange, options: { quiet?: boolean } = {}): TaskRow | null {
+    // A quiet change (a lease renewal) is bookkeeping: it must not make what someone is reviewing stale.
+    const sets = options.quiet ? [] : ['revision = revision + 1', 'updated_at = ?'];
+    const args: (string | number | null)[] = options.quiet ? [] : [this.timestamp()];
+    for (const [key, value] of Object.entries(change) as [keyof TaskChange, string | number | null][]) {
+      sets.push(`${TASK_CHANGE_COLUMNS[key]} = ?`);
+      args.push(value);
+    }
+    const where = [`id = ?`, `status IN (${guard.status.map(() => '?').join(', ')})`];
+    args.push(id, ...guard.status);
+    if (guard.revision !== undefined) { where.push('revision = ?'); args.push(guard.revision); }
+    if (guard.runId !== undefined) { where.push('run_id = ?'); args.push(guard.runId); }
+    if (guard.leased) { where.push('lease_until > ?'); args.push(this.timestamp()); }
+    const result = this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`).run(...args);
+    return result.changes === 1 ? this.getTask(id) : null;
+  }
+
+  /** Ends tasks nobody acted on in time, and fails runs whose runner went quiet. */
+  expireTasks(): void {
+    const at = this.timestamp();
+    this.db
+      .prepare(`UPDATE tasks SET status = 'expired', reason = 'not handled in time', body = NULL, suggested_files = '[]', instructions = NULL,
+                  result = NULL, result_hash = NULL, revision = revision + 1, updated_at = ?
+                WHERE status IN ('proposed', 'approved', 'ready', 'failed') AND expires_at <= ?`)
+      .run(at, at);
+    this.db
+      .prepare(`UPDATE tasks SET status = 'failed', reason = 'runner stopped', run_id = NULL, lease_until = NULL,
+                  revision = revision + 1, updated_at = ?
+                WHERE status = 'running' AND lease_until <= ?`)
+      .run(at, at);
+  }
+
+  /** Forgets ended tasks after `days`. */
+  pruneTasks(days: number): void {
+    const before = new Date(this.now().getTime() - days * 86_400_000).toISOString();
+    this.db
+      .prepare(`DELETE FROM tasks WHERE status NOT IN ('proposed', 'approved', 'running', 'ready') AND updated_at < ?`)
+      .run(before);
+  }
+
+  /** Nothing is asked of, or done for, someone who is gone. */
+  endTasksOf(user: string): void {
+    this.db
+      .prepare(`UPDATE tasks SET status = 'expired', reason = 'account removed', body = NULL, suggested_files = '[]', instructions = NULL,
+                  result = NULL, result_hash = NULL, run_id = NULL, revision = revision + 1, updated_at = ?
+                WHERE status IN ('proposed', 'approved', 'running', 'ready', 'failed') AND (from_user = ? OR to_user = ?)`)
+      .run(this.timestamp(), user, user);
+  }
+
   expireTellsOf(user: string): void {
     this.db
       .prepare(`UPDATE tells SET status = 'expired', body = NULL, reason = 'not delivered', updated_at = ?

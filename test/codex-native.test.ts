@@ -94,12 +94,18 @@ native('installs in a temporary home, survives Codex regrouping tables and prese
 
 native('delivers idle and mid-turn messages to a real Codex thread, and reads notes over its stdio MCP', async () => {
   const { home, env, client, other, peer, close } = await agentFixture();
+  vi.stubEnv('COMMS_HOME', env.COMMS_HOME);
+  vi.stubEnv('COMMS_CONFIG', undefined);
+  vi.stubEnv('COMMS_AUTO_ANSWER', undefined);
   const cwd = join(home, 'project');
   const socket = join(home, 'app.sock');
   const endpoint = new CodexConnection(socket);
-  const owner = new CodexConnection(socket);
+  // An experimental host can register dynamic tools in addition to MCP.
+  const parentRequest = vi.fn(() => false);
+  const owner = new CodexConnection(socket, { completed() {}, denyRequest: parentRequest, disconnected() {} });
   const abort = new AbortController();
-  const requests: { input: { type: string; output?: string }[]; tools: { name?: string; type: string }[]; res: ServerResponse }[] = [];
+  type Tool = { type: string; name?: string; tools?: { name: string }[] };
+  const requests: { input: { type: string; output?: string }[]; tools: Tool[]; res: ServerResponse }[] = [];
   const fakeModel = createServer(async (req, res) => {
     if (req.url !== '/v1/responses') { res.writeHead(404).end(); return; }
     let body = '';
@@ -162,7 +168,7 @@ native('delivers idle and mid-turn messages to a real Codex thread, and reads no
     const inFlight = await endpoint.request<{ data: { id: string }[] }>('thread/turns/list', { threadId, limit: 1 });
     expect(inFlight.data[0]?.id).toBeTruthy();
     const rpc = vi.spyOn(endpoint, 'request');
-    await other.send({ from: peer.id, to, kind: 'request', body: 'second direct request' });
+    await other.send({ from: peer.id, to, kind: 'question', body: 'second direct question' });
     await vi.waitFor(() => {
       const index = rpc.mock.calls.findIndex(([method]) => method === 'turn/start');
       expect(rpc.mock.settledResults[index]?.type).toBe('fulfilled');
@@ -170,7 +176,7 @@ native('delivers idle and mid-turn messages to a real Codex thread, and reads no
     complete(0);
     await vi.waitFor(() => expect(requests).toHaveLength(2), { timeout: 5000 });
     expect(requests[1]!.input).toContainEqual(expect.objectContaining({
-      type: 'function_call_output', output: expect.stringContaining('second direct request'),
+      type: 'function_call_output', output: expect.stringContaining('second direct question'),
     }));
     const continued = await endpoint.request<{ data: { id: string }[] }>('thread/turns/list', { threadId, limit: 1 });
     expect(continued.data[0]?.id).toBe(inFlight.data[0]?.id);
@@ -197,7 +203,14 @@ native('delivers idle and mid-turn messages to a real Codex thread, and reads no
     const forkInput = JSON.stringify(requests[2]!.input);
     expect(forkInput).toContain('first direct question');
     expect(forkInput).toContain('copy-only question');
-    expect(requests[2]!.tools.map((t) => t.name ?? t.type).filter((name) => name !== 'message_user')).toEqual([]);
+    const checkTools = (tools: Tool[]) => {
+      // Some versions still advertise Plan's user-input tool in Default mode.
+      for (const tool of tools) {
+        expect(tool).toMatchObject({ type: 'namespace', name: 'message_user' });
+        expect(tool.tools?.map(t => t.name)).toEqual(['request_user_input']);
+      }
+    };
+    checkTools(requests[2]!.tools);
     complete(2, 'an answer from the copy');
     await vi.waitFor(async () => expect((await other.inbox(peer.id)).messages, logs.join(' ')).toContainEqual(expect.objectContaining({
       auto: true, replyTo: question.message.id, body: expect.stringContaining('an answer from the copy'),
@@ -205,6 +218,7 @@ native('delivers idle and mid-turn messages to a real Codex thread, and reads no
     await vi.waitFor(async () => expect((await client.inbox(to)).messages).toEqual([]));
     const declined = await ask('another private question');
     await vi.waitFor(() => expect(requests, logs.join(' ')).toHaveLength(4), { timeout: 5000 });
+    checkTools(requests[3]!.tools);
     complete(3, 'DECLINE: I need a decision');
     await vi.waitFor(() => expect(logs.join(' ')).toContain('declined'), { timeout: 3000 });
     expect((await client.inbox(to)).messages.map((m) => m.id)).toEqual([declined.message.id]);
@@ -213,10 +227,57 @@ native('delivers idle and mid-turn messages to a real Codex thread, and reads no
     expect(history).not.toContain('copy-only question');
     expect(history).not.toContain('another private question');
     expect(history).not.toContain('an answer from the copy');
+    // A host can supply its own functions independently of MCP. Older Codex
+    // versions keep their schemas on fork. A call must stop the answer and
+    // never reach the host that owns the source thread.
+    const host = await owner.request<{ thread: { id: string } }>('thread/start', {
+      cwd, model: 'gpt-5.4', modelProvider: 'offline', sandbox: 'read-only', approvalPolicy: 'never',
+      dynamicTools: [{ type: 'function', name: 'fixture_host_only', description: 'Inert host fixture',
+        deferLoading: false, inputSchema: { type: 'object', properties: {} } }],
+    });
+    await owner.request('turn/start', {
+      threadId: host.thread.id, input: [{ type: 'text', text: 'Seed host thread', text_elements: [] }],
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(5), { timeout: 5000 });
+    expect(JSON.stringify(requests[4]!.tools)).toContain('fixture_host_only');
+    complete(4, 'Host thread ready.');
+    await vi.waitFor(async () => expect((await owner.thread(host.thread.id))?.status.type).toBe('idle'));
+    const second = async () => (await client.listSessions({ user: 'ann' })).find(s => s.id !== to);
+    await vi.waitFor(async () => expect(await second()).toBeDefined(), { timeout: 5000 });
+    const id = (await second())!.id;
+    parentRequest.mockClear();
+    const attempted = await other.send({ from: peer.id, to: id, kind: 'question', body: 'Test host isolation' });
+    await vi.waitFor(() => expect(requests, logs.join(' ')).toHaveLength(6), { timeout: 5000 });
+    const reply = requests[5]!.res;
+    const call = { type: 'function_call', name: 'fixture_host_only', id: 'fc_1', call_id: 'call_1', arguments: '{}' };
+    reply.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const event of [
+      { type: 'response.output_item.added', item: { ...call, arguments: '' } },
+      { type: 'response.output_item.done', item: call },
+      { type: 'response.completed', response: { id: 'resp_5', status: 'completed', output: [call] } },
+    ]) reply.write('data: ' + JSON.stringify(event) + '\n\n');
+    reply.end();
+    await vi.waitFor(() => expect(logs.join(' ')).toContain('requested a tool or interaction'), { timeout: 3000 });
+    expect(parentRequest).not.toHaveBeenCalled();
+    expect((await client.inbox(id)).messages.map(m => m.id)).toEqual([attempted.message.id]);
+    // The new opt-in covers a named question on the selected session only.
+    await client.setSessionPolicy(id, { receiveFrom: [] });
+    await client.setSessionPolicy(to, { autoAnswer: { enabled: true, from: ['jay'], routed: true } });
+    const named = await other.tell({ from: peer.id, person: 'Ann', kind: 'question', body: 'Routed billing question' });
+    expect(named.tell.to?.id).toBe(to);
+    await vi.waitFor(() => expect(requests, logs.join(' ')).toHaveLength(7), { timeout: 5000 });
+    checkTools(requests[6]!.tools);
+    expect(JSON.stringify(requests[6]!.input)).toContain('Routed billing question');
+    complete(6, 'Use cursor pagination.');
+    await vi.waitFor(async () => expect((await other.inbox(peer.id)).messages).toContainEqual(expect.objectContaining({
+      replyTo: named.tell.messageId, auto: true, passive: true, body: expect.stringContaining('Use cursor pagination.'),
+    })), { timeout: 4000 });
+    expect(JSON.stringify(await owner.request('thread/turns/list', { threadId, itemsView: 'full' }))).not.toMatch(/Routed billing question|Use cursor pagination/);
     abort.abort();
     await bridge;
     expect((await client.getSession(to)).status).toBe('offline');
   } finally {
+    vi.unstubAllEnvs();
     abort.abort();
     owner.close();
     endpoint.close();
@@ -310,16 +371,30 @@ for (const [surface, binary] of [['CLI', onPath('codex')], ['desktop', desktop]]
       // client. A second thread on the same transport cannot read the receipt.
       const billing = await other.registerSession({ key: 'payments', agent: 'claude-code', summary: 'Customer refunds' });
       const tool = (threadId: string, tool: string, args: Record<string, unknown>) =>
-        rpc.request<{ isError?: boolean; structuredContent?: { tell: { id: string; to: { id: string } } } }>(
+        rpc.request<{ isError?: boolean; structuredContent?: { tell?: { id: string; to: { id: string } }; task?: { id: string } } }>(
           'mcpServer/tool/call', { threadId, tool, server: 'comms', arguments: args });
       const sent = await tool(second, 'tell', { person: 'Jay', message: 'Are refunds ready?', kind: 'question' });
       expect(sent.isError).not.toBe(true);
-      const tell = sent.structuredContent!.tell;
+      const tell = sent.structuredContent!.tell!;
       expect(tell.to.id).toBe(billing.id);
-      expect((await other.inbox(billing.id)).messages).toMatchObject([{ from: { id: b.id }, routed: true }]);
+      const inbox = (await other.inbox(billing.id)).messages;
+      expect(inbox).toMatchObject([{ from: { id: b.id }, routed: true }]);
       expect((await other.inbox(peer.id)).messages).toHaveLength(0);
       expect((await tool(second, 'tell_status', { tellId: tell.id })).structuredContent?.tell).toEqual(tell);
+      const { message: answer } = await other.send({ from: billing.id, replyTo: inbox[0]!.id, body: 'Refunds are in staging.' });
+      expect(answer.passive).toBe(true);
+      expect((await tool(second, 'tell_status', { tellId: tell.id })).structuredContent).toMatchObject({
+        answer: { id: answer.id, automatic: false, text: expect.stringContaining(answer.body) },
+      });
+      expect((await client.inbox(b.id)).messages.some(m => m.id === answer.id)).toBe(true);
       expect((await tool(first, 'tell_status', { tellId: tell.id })).isError).toBe(true);
+      const proposed = await tool(second, 'tell', { person: 'Jay', message: 'Review refunds', kind: 'request' });
+      expect(proposed.isError, JSON.stringify(proposed)).not.toBe(true);
+      const taskId = proposed.structuredContent!.task!.id;
+      expect((await tool(first, 'task_status', { taskId })).isError).toBe(true);
+      expect((await tool(second, 'task_status', { taskId })).structuredContent?.task?.id).toBe(taskId);
+      expect((await other.inbox(billing.id)).messages).toEqual(inbox);
+      expect((await other.inbox(peer.id)).messages).toHaveLength(0);
     } finally {
       rpc.close();
       child.kill('SIGTERM');

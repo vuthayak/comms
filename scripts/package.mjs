@@ -50,6 +50,19 @@ async function verifyDesktop() {
     const { state } = await response.json();
     assert.equal(state.user, 'tester');
     assert.equal(state.online, true);
+    const taskAction = async type => {
+      const res = await fetch(url.origin + '/action', {
+        method: 'POST', headers: { origin: url.origin, 'content-type': 'application/json', authorization: 'Bearer ' + key },
+        body: JSON.stringify({ action: { type }, revision: state.revision }),
+      });
+      assert.equal(res.status, 200);
+      const result = await res.json();
+      assert(!JSON.stringify(result).includes('comms_o_'));
+      return result;
+    };
+    assert.equal((await taskAction('tasks')).tasks.enabled, false);
+    await taskAction('enableTasks');
+    assert.equal((await taskAction('tasks')).tasks.enabled, true);
   } finally {
     manager.kill('SIGTERM');
     await exited;
@@ -62,6 +75,7 @@ async function verify(archive) {
   { cwd: work, env, stdio: 'inherit' });
   assert.equal(cli(['--version']), version);
   const token = cli(['hub', 'user', 'add', 'tester']).split('\n').at(-1);
+  cli(['hub', 'user', 'add', 'teammate']);
   const hub = spawn(bin, ['hub', 'serve', '--port', '0'], {
     cwd: work, env, stdio: ['ignore', 'pipe', 'inherit'], timeout: 45_000,
   });
@@ -106,10 +120,23 @@ async function verify(archive) {
       const { tell } = JSON.parse(cli(['tell', 'Tester', 'check routing', '--json']));
       assert.equal(tell.to.id, session.id);
       assert.equal((await call('read_inbox')).messages[0].id, tell.messageId);
+      const decision = JSON.parse(cli(['tell', 'Tester', 'What should we choose?', '--kind', 'decision', '--json'])).tell;
+      assert.equal(decision.to.id, session.id);
+      const item = (await call('read_inbox')).messages[0];
+      assert.equal(item.kind, 'decision');
+      assert.equal((await agent.callTool({ name: 'reply', arguments: { messageId: item.id, body: 'Agent reply' } })).isError, true);
+      assert.throws(() => cli(['decide', item.id]), 'No piped decision answers');
       const waiting = (await call('tell', { person: '@tester', message: 'Needs another session' })).tell;
       assert.equal(waiting.status, 'queued');
       cli(['pending', 'dismiss', waiting.id]);
       assert.equal((await call('tell_status', { tellId: waiting.id })).tell.status, 'dismissed');
+      const { task } = await call('task', {
+        person: '@teammate', kind: 'review', title: 'Review retry handling', body: 'Check for duplicate deliveries.',
+      });
+      assert.equal(task.status, 'proposed');
+      assert.equal(JSON.parse(cli(['tasks', task.id, '--json'])).task.id, task.id);
+      await call('cancel_task', { taskId: task.id });
+      assert.equal((await call('task_status', { taskId: task.id })).task.status, 'cancelled');
     } finally {
       await agent.close();
     }
@@ -118,7 +145,7 @@ async function verify(archive) {
     hub.kill('SIGTERM');
     await exited;
   }
-  console.log('Verified offline install, CLI, desktop, Chat connector, Cursor chats, dashboard, hub and MCP round trip.');
+  console.log('Verified offline install, CLI, desktop, human decisions, task approvals and proposals, Chat connector, Cursor chats, dashboard, hub and MCP round trip.');
 }
 
 try {

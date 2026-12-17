@@ -36,7 +36,8 @@ it('keeps two chats separate on one connection and restores only the requested i
   await connect();
   expect(app.getServerVersion()?.name).toBe(CHAT_SERVER);
   const { tools } = await app.listTools();
-  expect(tools).toHaveLength(11);
+  expect(tools).toHaveLength(14);
+  expect(tools.map(t => t.name)).toEqual(expect.arrayContaining(['task', 'task_status', 'cancel_task']));
   for (const tool of tools) {
     if (tool.name !== 'open_chat') expect(tool.inputSchema.required, tool.name).toContain('chat');
   }
@@ -64,6 +65,7 @@ it('keeps two chats separate on one connection and restores only the requested i
     ['find_sessions', { q: a.chat }],
     ['tell', { person: 'jay', message: b.chat }],
     ['tell', { person: b.chat, message: 'hello' }],
+    ['task', { person: 'jay', kind: 'tests', title: 'Cover edge cases', body: b.chat }],
   ] as const) {
     const result = await app.callTool({ name, arguments: { chat: a.chat, ...args } });
     expect(result.isError).toBe(true);
@@ -98,4 +100,22 @@ it('exposes no duplicate tools or extra mailboxes when the Code tab also imports
   await connect('claude-code');
   expect((await app.listTools()).tools).toEqual([]);
   expect(await fixture.client.listSessions({ user: 'ann' })).toEqual([]);
+});
+
+it('proposes a direct request without sending instructions to the agent or sharing the receipt with another chat', async () => {
+  await connect();
+  const { chat, session } = await call('open_chat') as { chat: string; session: Session };
+  const otherChat = (await call('open_chat')).chat;
+  const target = await fixture.other.registerSession({ key: 'orders', agent: 'codex' });
+  const args = { chat, to: target.id, kind: 'request', body: 'Update the orders handler.', idempotencyKey: 'orders_change' };
+  const { task } = await call('send_message', args) as { task: { id: string } };
+  expect(task).toMatchObject({ from: { id: session.id }, kind: 'patch', status: 'proposed', result: null });
+  expect(await call('send_message', args)).toMatchObject({ task: { id: task.id }, replay: true });
+  expect((await fixture.other.inbox(target.id)).messages).toEqual([]);
+  for (const name of ['task_status', 'cancel_task']) {
+    const result = await app.callTool({ name, arguments: { chat: otherChat, taskId: task.id } });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(args.body);
+  }
+  expect((await call('task_status', { chat, taskId: task.id })).task).toMatchObject({ status: 'proposed' });
 });

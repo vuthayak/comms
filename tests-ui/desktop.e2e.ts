@@ -12,6 +12,207 @@ import { agentFixture } from '../test/agent-fixture.ts';
 const btn = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
 const action = (p: Page, name: string) => p.getByRole('dialog').getByRole('button', { name, exact: true });
 
+test('the sample lets an owner review, modify, release and revoke without reading files', async ({ page }, testInfo) => {
+  const file = testInfo.outputPath('demo.html');
+  execFileSync(process.execPath, ['scripts/preview.mjs', file]);
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', req => { if (/^https?:/.test(req.url())) errors.push(req.url()); });
+  await page.goto(pathToFileURL(file).href);
+  await btn(page, 'Tasks').click();
+  await expect(page.locator('.task-count')).toHaveText('2');
+  await expect(page.locator('.task-row')).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('tasks.png') });
+  await btn(page, 'Review task').first().click();
+  await expect(page.locator('input[type=file]')).toHaveCount(0);
+  await page.getByLabel('Instructions for the draft').fill('Look at idempotency');
+  await page.getByRole('checkbox').check();
+  await action(page, 'Approve and draft').click();
+  await expect(page.getByText('Look at idempotency', {exact:true})).toBeVisible();
+  await btn(page, 'Review draft').click();
+  await expect(page.getByRole('dialog')).toContainText('Store the event ID');
+  await action(page, 'Release draft').click();
+  await page.locator('.task-tabs').getByText('Permissions').click();
+  await expect(page.locator('.task-row')).toContainText('@maya');
+  await btn(page, 'Revoke').click();
+  await expect(page.getByText(/No standing permissions/)).toBeVisible();
+  await btn(page, 'Incoming').click();
+  await btn(page, 'Later').click();
+  await expect(page.getByText('No tasks waiting')).toBeVisible();
+  await expect(page.locator('.task-count')).toBeHidden();
+  await btn(page, 'New task').click();
+  await page.getByLabel('Person', { exact: true }).fill('Adam');
+  await page.getByLabel('Task title').fill('Cover auth retries');
+  await page.locator('dialog textarea').fill('Add a test');
+  await action(page, 'Propose task').click();
+  await expect(page.locator('.task-list')).toContainText('Cover auth retries');
+  await btn(page, 'Cancel task').click();
+  await action(page, 'Cancel task').click();
+  await expect(page.locator('.task-list')).toContainText('Withdrawn');
+  const saving = page.waitForEvent('download');
+  await btn(page, 'Save patch').click();
+  const patch = await saving;
+  expect(patch.suggestedFilename()).toBe('comms-draft.patch');
+  expect(readFileSync(await patch.path(), 'utf8')).toContain('+++ b/signIn.ts');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await btn(page, 'Incoming').click();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('local owner approves a bounded draft and releases only the reviewed result to a real hub', async ({ page }, testInfo) => {
+  const app = await agentFixture();
+  let hubClosed = false;
+  const cli = resolve('src/cli/main.ts');
+  const bin = join(app.home, 'claude');
+  writeFileSync(bin, '#!/usr/bin/env node\nlet data="";process.stdin.on("data",s=>data+=s);process.stdin.on("end",()=>{' +
+    'if (!data.includes("unique_fixture") || !data.includes("specific focus") || data.includes("peer_input") || process.env.COMMS_TOKEN) process.exit(2);' +
+    'console.log(JSON.stringify({result:"A private finding"}))});', {mode: 0o700});
+  const child = spawn(process.execPath, [cli, 'desktop', '--no-open'], {
+    cwd: app.home, env: { ...app.env, COMMS_CLAUDE_BIN: bin }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise<void>(done => child.once('exit', () => done()));
+  try {
+    const target = await app.client.registerSession({ key: 'test', agent: 'claude-code', label: 'api' });
+    const { task } = await app.other.createTask({ kind: 'review', person: 'ann', title: 'Check retry logic',
+      body: 'peer_input', suggestedFiles: ['untrusted.ts'], requestId: 'ready-task', from: app.peer.id });
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith('http://127.0.0.1:')) { await page.goto(line); break; }
+    }
+    await btn(page, 'Tasks').click();
+    await btn(page, 'Enable approvals').click();
+    await btn(page, 'Review task').click();
+    await expect(page.getByLabel('Receiving session')).toHaveValue(target.id);
+    await expect(page.getByRole('dialog')).toContainText('untrusted.ts');
+    await page.getByLabel('Instructions for the draft').fill('specific focus');
+    await page.getByRole('checkbox').check();
+    await page.locator('input[type=file]').setInputFiles({ name: 'handler.ts', mimeType: 'text/plain', buffer: Buffer.from('const unique_fixture = true;') });
+    await expect(action(page, 'Approve and draft')).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath('approve.png') });
+    await action(page, 'Approve and draft').click();
+    await btn(page, 'Review draft').click({ timeout: 10000 });
+    expect((await app.other.getTask(task.id)).result).toBeNull();
+    expect((await app.client.inbox(target.id)).messages).toEqual([]);
+    await expect(page.getByRole('dialog')).toContainText('A private finding');
+    await action(page, 'Release draft').click();
+    await expect.poll(async () => (await app.other.getTask(task.id)).result?.body).toBe('A private finding');
+    const { messages } = await app.other.inbox(app.peer.id);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.body).not.toContain('private finding');
+    await page.locator('.task-tabs').getByText('Permissions').click();
+    await expect(btn(page, 'Revoke')).toBeVisible();
+    // Lose access to the hub. Local permissions must still be revocable.
+    await app.hub.close();
+    hubClosed = true;
+    await page.locator('.task-tabs').getByText('Refresh').click();
+    await expect(page.getByText('Permissions on this device', { exact: true })).toBeVisible();
+    await btn(page, 'Revoke').click();
+    await expect(btn(page, 'Revoke')).toHaveCount(0);
+  } finally {
+    child.kill('SIGTERM');
+    await exited;
+    if (hubClosed) rmSync(app.home, { recursive: true, force: true });
+    else await app.close();
+  }
+});
+
+test('session details overlay the map without moving or resizing it', async ({ page }, testInfo) => {
+  const file = testInfo.outputPath('preview.html');
+  execFileSync(process.execPath, ['scripts/preview.mjs', file]);
+  await page.goto(pathToFileURL(file).href);
+  const map = page.locator('.network');
+  const layout = () => map.locator('.diagram, .center-node, .map-node').evaluateAll(nodes =>
+    nodes.map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height };
+    }));
+  await expect(map.locator('.map-node')).toHaveCount(6);
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [2200, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const before = await layout();
+    await map.getByRole('button', { name: /maya\/checkout/ }).click();
+    await expect(page.getByRole('dialog')).toContainText('maya/checkout');
+    expect(await layout()).toEqual(before);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    expect(await layout()).toEqual(before);
+  }
+});
+
+test('preview shows one confirmed route at a time, with replay, queue and reduced motion', async ({ page }, testInfo) => {
+  const file = testInfo.outputPath('demo.html');
+  execFileSync(process.execPath, ['scripts/preview.mjs', file]);
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', req => { if (/^https?:/.test(req.url())) errors.push(req.url()); });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(pathToFileURL(file).href);
+  const map = page.locator('.network');
+  const from = map.locator('.map-node[data-leg="in"]');
+  const to = map.locator('.map-node[data-leg="out"]');
+  await expect(map).toBeVisible();
+  await expect(map.locator('animate, .packet')).toHaveCount(0);
+  await btn(page, 'Auth fix').click();
+  await expect(from).toContainText('vishvah/api');
+  await expect(to).toContainText('adam/accounts');
+  await expect(map.locator('.packet')).toHaveCount(2);
+  await expect(map.locator('.packet.out')).toHaveCSS('animation-direction', 'reverse');
+  await map.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)));
+  await page.screenshot({ path: testInfo.outputPath('delivered.png') });
+  await btn(page, 'Replay route').click();
+  await btn(page, 'Deployment').click();
+  await expect(to).toContainText('adam/infra');
+  await expect(map.locator('.route-check')).toHaveCount(1);
+  await btn(page, 'No clear topic').click();
+  await expect(map.locator('.packet')).toHaveCount(1);
+  await expect(to).toHaveCount(0);
+  await expect(map.locator('.route-clock')).toBeVisible();
+  await expect(page.locator('.route-activity')).toContainText('Waiting for @adam');
+  await btn(page, 'Clear route').click();
+  await expect(map.locator('.trace, [data-leg]')).toHaveCount(0);
+  await btn(page, 'Routing').click();
+  await expect(page.locator('.route-receipt')).toHaveCount(3);
+  await btn(page, 'Show on map').last().click();
+  await expect(to).toContainText('adam/accounts');
+  await btn(page, 'My sessions').click();
+  await expect(map.locator('.map-endpoint.out')).toContainText('adam/accounts');
+  await btn(page, 'My sessions').click();
+  await expect(map.locator('.packet')).toHaveCount(0);
+  await expect(to).toContainText('adam/accounts');
+  await btn(page, 'New message').click();
+  await page.getByLabel('Person', { exact: true }).fill('Adam');
+  await page.locator('textarea').fill('The deploy worked');
+  await action(page, 'Send message').click();
+  await expect(map.locator('.map-endpoint.in')).toContainText('vishvah/human');
+  await expect(to).toContainText('adam/infra');
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await btn(page, 'No clear topic').click();
+  await expect(map.locator('.packet')).toHaveCount(0);
+  await expect(map.locator('.route-clock')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('queued.png') });
+  await btn(page, 'Auth fix').click();
+  await expect(to).toContainText('adam/accounts');
+  await expect(map.locator('.packet')).toHaveCount(0);
+  await from.click();
+  await expect(page.locator('.inspector')).toContainText('Session permissions');
+  await expect(map.locator('.map-node.selected')).toContainText('vishvah/api');
+  await page.keyboard.press('Escape');
+  await expect(map.locator('.selected')).toHaveCount(0);
+  await page.emulateMedia({ colorScheme: 'light' });
+  for (const width of [980, 390, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(to).toContainText('adam/accounts');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath('map-' + width + '.png') });
+  }
+  expect(errors).toEqual([]);
+});
+
 test('offline desktop preview supports setup, switching, invites, permission edits and reset', async ({ page }, testInfo) => {
   const file = testInfo.outputPath('preview.html');
   execFileSync(process.execPath, ['scripts/preview.mjs', file]);

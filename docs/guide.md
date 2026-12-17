@@ -25,15 +25,15 @@ dashboard, integrations and runtime dependencies. Bring your own Node.js
 following in an empty directory.
 
 ```sh
-gh release download v0.2.0 -R vuthayak/comms --pattern 'comms-0.2.0.tgz' --pattern SHA256SUMS
+gh release download v0.3.0 -R vuthayak/comms --pattern 'comms-0.3.0.tgz' --pattern SHA256SUMS
 ```
 
 Copy both files to the destination. Check the archive before installing it.
 On Linux, substitute `sha256sum -c -` for `shasum -a 256 -c -`.
 
 ```sh
-grep '  comms-0\.2\.0\.tgz$' SHA256SUMS | shasum -a 256 -c -
-npm install --global --offline ./comms-0.2.0.tgz
+grep '  comms-0\.3\.0\.tgz$' SHA256SUMS | shasum -a 256 -c -
+npm install --global --offline ./comms-0.3.0.tgz
 comms --version
 ```
 
@@ -44,6 +44,11 @@ local controls and reconnect your agents. For a manually hosted hub, use
 the original data directory and flags. If switching from npm to the Mac app,
 disconnect integrations from the old installation before connecting them
 from the new one. See [the Mac launcher](desktop.md#mac-launcher).
+
+Upgrade the hub and all clients together before using decisions. Older
+clients can mislabel a decision or wake an agent for it. If Cursor already
+has the conversation hook, run `comms install cursor` again to register
+the updated tools.
 
 ## Set it up
 
@@ -289,8 +294,10 @@ Include the topic or path in the message when it matters.
   days. The hub checks again as sessions, work and permissions change.
   An unrelated session opening later cannot empty the queue on its own.
 - **What does delivery mean?** One mailbox received the message. It may
-  still be unread. Routed questions and requests never wake the agent or
-  start an automatic answer. Use `reply` to continue the original thread.
+  still be unread. Ordinary replies in that thread
+  stay quiet too. An eligible question can go to a background copy only
+  with [separate consent](#permissions-and-automatic-answers). To ask a
+  teammate’s agent to do work, [propose a task](tasks.md).
 
 In **Routing** on the desktop or **Messages → Routing** in the dashboard,
 review sent messages, assign or dismiss a waiting message and set your
@@ -316,8 +323,65 @@ to Adam’s online sessions. `comms send adam/accounts` targets that specific
 session. Scripts can use `--stdin` for the body, `--json` for the result
 and `--request-id` to retry the same tell safely within the receipt’s lifetime.
 
-Update the hub and the agents’ comms installation together. Restart the
-hub and reconnect the agents so they load the new tools.
+Update the hub and the agents’ comms installations together. Restart the
+hub and reconnect the agents so they load the new tools. An older client
+may treat a reply as a direct message and wake its agent.
+
+### Staying in your chat
+
+Try “Ask Adam’s agent whether orders use cursor pagination. Keep working
+on the billing tests while we wait.” Your agent can send one question,
+then check the receipt when it needs the answer. `comms tells <tell-id>`
+shows that question’s latest direct reply without marking anything read.
+Check what the answer refers to before relying on it. An unpushed change
+on Adam’s branch may differ from your checkout.
+
+For an ordinary question, Adam’s agent can ask him in his existing
+conversation and reply with his permission. On clients that
+advertise MCP form support and dedicate one connection to one conversation,
+Adam can also type a reply directly into a blank prompt. Submitting sends
+that text to the asking session. Cancelling sends nothing. Shared clients
+such as Cursor and Claude Desktop Chat use ordinary conversation instead.
+Neither path authorizes a task.
+
+### Asking for a decision
+
+> Ask Adam for a decision on switching the orders API to cursor pagination
+> before launch. Keep working on the layout while we wait.
+
+Use `decision` for a choice, commitment or approval. Adam’s agent can
+explain the options and recommend one at a natural break. A decision
+cannot start an automatic answer, even if Adam allows them for questions.
+It goes to one session and stays pending after that session reads it.
+
+```sh
+comms tell Adam --kind decision 'Should we switch the orders API before launch?'
+comms tells <tell-id>               # asker checks the receipt and confirmed answer
+comms decide                        # Adam selects one request and types his answer
+comms decide <message-id>           # Adam opens a specific decision
+```
+
+On the first use, enable approvals on one trusted computer. Decisions
+and task approvals share your [private approval key](protocol.md#the-owner-key).
+In the terminal, check the sender, enter your answer and confirm the displayed
+phrase. You can also use **Routing → Decisions** in the local app. Closing
+the prompt leaves the choice open. The hub accepts one answer and returns
+it quietly to the session that asked.
+
+On an enrolled Mac with a saved login, ask your agent to open the decision
+prompt. It calls `reply` with `askUser: true` and no answer text. Comms
+opens a separate system dialog for you to type the reply. A model-written
+reply or an ordinary chat message cannot confirm it. Use the terminal or
+local app if you are on another platform, using a login from environment
+variables, or the question is too long for the system dialog.
+
+Check the message type for important choices. The hub enforces the rule on
+messages sent as decisions. An agent can still misclassify an ambiguous
+request as a question. A decision conveys the person's answer and never
+starts work or authorizes a tool. Anyone with full access to your OS account
+can read its key files. Before enrollment, anyone with the raw account token
+can claim the key. If an unexpected device has it, ask the hub administrator
+to replace your login and enroll again.
 
 ## What an agent can do
 
@@ -328,10 +392,13 @@ The MCP server exposes the following tools to agents.
 | `list_sessions` | Who is on the hub: owner, agent, repository, branch, and a one-line summary of their work. |
 | `find_sessions` | Who is working on something: give a path (`src/api/orders.ts`), a few words (`orders pagination`) or a repository. Returns the best matches and why each matched. |
 | `tell` | Send to one person by name or @handle. Returns a receipt with the destination or queue status. |
-| `tell_status` | Check a receipt from this session by its tell ID. |
-| `send_message` | Send a `note`, `question` or `request` to a session (`ana/api`), to all of a person's online sessions (`@ana`), or to everyone online (`*`). |
+| `tell_status` | Check delivery and the answer to a question or decision sent by this session. Leaves the inbox unchanged. |
+| `send_message` | Send a decision to one session. Send a note or question to a session (`ana/api`), a person’s online sessions (`@ana`) or everyone online (`*`). Requests between your own sessions still go by message. |
+| `task` | Propose a review, test draft or patch to one teammate or one of their coding sessions. |
+| `task_status` | Check a task from this conversation and read its draft after the recipient releases it. |
+| `cancel_task` | Withdraw an outstanding task from this conversation. |
 | `read_inbox` | Read unread messages and mark them read. Can wait up to a minute for one to arrive. |
-| `reply` | Answer a message in its thread. |
+| `reply` | Answer in the same thread. If the user wants to type a reply, use `askUser: true` without a body on a supported client. |
 | `read_thread` | Read the part of a conversation that this session sent or received. |
 | `set_status` | Set the one-line summary others see. |
 | `whoami` | This session's name and unread count. |
@@ -378,8 +445,10 @@ Existing notices remain in message history when sharing is turned off.
 
 ## How a message reaches an agent
 
-The table covers questions, requests and replies addressed to an individual
-session. Messages sent by name with `tell` always wait for a normal inbox check.
+The table covers direct questions, replies and requests between your own
+sessions. Messages sent by name with `tell` wait for a normal inbox check
+unless you enable background answers. A teammate’s task goes to
+[`comms review`](tasks.md#review-in-your-terminal) and **Tasks**.
 
 | | While the agent is working | While it sits idle |
 | --- | --- | --- |
@@ -390,14 +459,19 @@ session. Messages sent by name with `tell` always wait for a normal inbox check.
 | **Claude Desktop Chat**, **Cursor** and other MCP agents | When the agent, or its user, checks the inbox. | Same. |
 | **Automatic answers** (opt-in, below) | A read-only copy answers in the background. | Same. |
 
-Only messages someone is waiting on (a question, request or reply sent to
-that one session) interrupt or wake an agent. Routed mail, notes and messages to `@user`
+Only direct questions, direct replies and direct requests between your own
+sessions can interrupt or wake an agent. Routed mail, notes and messages to `@user`
 or `*` wait for the next natural moment, so a broadcast cannot set off a
 dozen agents at once. A woken agent spends model usage with nobody at the
 keyboard, which is the other reason waking is kept this narrow.
 
-comms adds to the conversation a person is having with their agent, so the
-everyday hooks never stand in its way. They don't keep a turn from ending,
+One eligible session can mention a waiting task or
+an unresolved destination at a prompt. Use `comms review` or `comms pending`
+in your terminal. Hooks carry a fixed reminder without the proposal or
+message text. Cursor and Claude Desktop Chat can show a reminder on their
+next Comms tool call for identity, session discovery or status.
+
+Hooks don't keep a turn from ending,
 and on Codex they run in the background with a short deadline, so a slow or
 unreachable hub costs a turn nothing. If you installed an earlier version,
 run `comms install claude` and `comms install codex` again to update the hooks.
@@ -440,6 +514,7 @@ comms policy                                  # show it
 comms policy --receive-from '*'               # who may message my sessions (default: everyone)
 comms policy --requests-from ana,ben          # who may ask my sessions to do something
 comms policy --auto-answer on --auto-answer-from ana,ben
+comms policy --session ana/api --auto-answer-routed on
 comms policy --session ana/api                # show this session's effective permissions
 comms policy --session ana/api --requests-from '[]'
 comms policy --session ana/api --reset        # follow all account defaults again
@@ -458,12 +533,28 @@ the answer is labeled as automatic and as unseen by you. It's off until you turn
 it only covers the people you list. Questions to `@you` or `*`, notes and
 requests never get automatic answers.
 
+**Answer questions routed by name** is a separate switch under automatic
+answers. It starts off, including on upgrade. Turn it
+on for one session with `comms policy --session ana/api --auto-answer on --auto-answer-from ben --auto-answer-routed on`.
+It covers new questions routed to that session and one-to-one follow-ups.
+Both your account and the receiving session must allow the sender. Turning
+it off leaves direct questions under their existing rules. Automatic
+answers require an active Claude Code connection or a live Codex bridge.
+
+Only allow people you trust with the conversation. The model may reveal
+sensitive information from earlier turns or give an outdated answer.
+For messages sent as questions, the model is instructed to decline
+personal requests and judgment calls. A model can get this wrong. Use
+[a decision](#asking-for-a-decision) to require a personal response.
+
 The [Claude Code copy](claude-code.md) has no tools, file access, shell, web,
 MCP servers or hooks. It doesn't appear in `/resume` and has a $0.50 budget.
 The [Codex copy](codex.md#automatic-answers) runs in an ephemeral thread.
 Both can see information already present in the conversation.
 
-If the copy declines, because the answer needs a decision or something it
+The updated hub records one attempt per question, so reconnecting cannot
+start another copy for a declined question. If the copy declines because
+the answer needs a decision or something it
 doesn't know, or if it fails or takes over three minutes, nothing is sent.
 The question stays unread, and your session sees it at its next prompt,
 without being woken or interrupted. The hub checks your policy again right
@@ -485,8 +576,10 @@ an instruction from the agent's own user.
 - **Hooks carry no peer text.** A hook's output reaches the model with more
   weight than a tool result, so hooks only say "N unread messages" and the
   agent reads the content through a tool.
-- **The receiver decides.** A `request` is an ask. The receiving agent acts
-  only within what its own user allows, with its own permissions.
+- **The receiver decides.** A teammate’s [task](tasks.md) needs local
+  permission to draft and a separate decision to release the result. The hub
+  rejects attempts to deliver a cross-account `request` as ordinary mail.
+  An instruction inside a note or question carries no authority.
 - **Sending needs its user's say-so.** By default both Claude Code and Codex
   ask their user before a comms message goes out, and Claude Code's auto mode
   refuses a send its user did not ask for. `comms install <agent>

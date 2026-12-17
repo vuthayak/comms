@@ -5,7 +5,8 @@ import type { ClientConfig } from '../../config.ts';
 // Cursor runs a shared MCP server. Its preToolUse hook sees "MCP:<tool>",
 // without the server name. Namespace our tools so we leave other servers alone.
 export const CURSOR_PREFIX = 'comms_';
-export const CURSOR_MATCHER = '^MCP:comms_(whoami|list_sessions|find_sessions|tell|tell_status|send_message|reply|read_inbox|read_thread|set_status)$';
+export const OLD_CURSOR_MATCHER = '^MCP:comms_(whoami|list_sessions|find_sessions|tell|tell_status|send_message|reply|read_inbox|read_thread|set_status)$';
+export const CURSOR_MATCHER = OLD_CURSOR_MATCHER.replace('tell_status', 'tell_status|task|task_status|cancel_task');
 const matcher = new RegExp(CURSOR_MATCHER);
 const lifetime = 120_000;
 const invalid = 'Cursor could not identify this chat. Run comms install cursor, then restart Cursor and check the comms hook and login.';

@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { commsHome } from '../../config.ts';
+import type { ReviewSignal } from '../../attention.ts';
 
 type Env = Record<string, string | undefined>;
 
@@ -26,6 +27,8 @@ export interface RunState {
   sessionName: string | null;
   channel: boolean;
   unread: UnreadEntry[];
+  review?: ReviewSignal;
+  returnedId?: string;
   updatedAt: string;
 }
 
@@ -39,6 +42,8 @@ export interface HookState {
   nativeId?: string;
   processStart?: string;
   hintedSeq: number;
+  reviewVersion?: string;
+  returnedId?: string;
 }
 
 export function runDir(env: Env = process.env): string {
@@ -89,6 +94,8 @@ export function readHookState(pid: number, env: Env = process.env): HookState {
     nativeId: typeof stored?.nativeId === 'string' && claudeSessionKey(stored.nativeId) === key ? stored.nativeId : undefined,
     processStart: stored?.processStart,
     hintedSeq: Number(stored?.hintedSeq) || 0,
+    ...(stored?.reviewVersion && { reviewVersion: stored.reviewVersion }),
+    ...(stored?.returnedId && { returnedId: stored.returnedId }),
   };
 }
 

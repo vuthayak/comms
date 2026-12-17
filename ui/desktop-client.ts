@@ -30,4 +30,4 @@ void showDesktop(async (action, revision) => {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Could not complete the action.');
   return data;
-}, false, fragment.get('page') === 'routing' ? 'routing' : 'overview');
+}, undefined, fragment.get('page') === 'routing' ? 'routing' : 'overview');

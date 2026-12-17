@@ -2,7 +2,19 @@
 import { build } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+
+/** The single-file demo and installed bundles carry the same license notices. */
+export function browserLicenses() {
+  // motion-dom and motion-utils have the same notice as motion.
+  const files = { '@fontsource-variable/dm-sans': 'LICENSE', lucide: 'LICENSE',
+    motion: 'LICENSE.md', 'framer-motion': 'LICENSE.md', tslib: 'LICENSE.txt' };
+  return Object.entries(files).map(([name, file]) =>
+    readFileSync(join(dirname(require.resolve(name + '/package.json')), file), 'utf8')).join('\n\n');
+}
 
 export async function buildDashboard() {
   const root = new URL('../../ui/', import.meta.url);
@@ -10,7 +22,6 @@ export async function buildDashboard() {
     entryPoints: [fileURLToPath(new URL(entry, root))],
     bundle: true, write: false, target: 'es2022', platform: 'browser', minify: true,
   })).outputFiles[0]!.contents);
-  const require = createRequire(import.meta.url);
   return {
     'index.html': readFileSync(new URL('index.html', root)),
     'dashboard.css': readFileSync(new URL('dashboard.css', root)),
@@ -20,8 +31,7 @@ export async function buildDashboard() {
     'desktop.js': await bundle('desktop-client.ts'),
     'mark.svg': readFileSync(new URL('mark.svg', root)),
     'dm-sans.woff2': readFileSync(require.resolve('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2')),
-    'licenses.txt': Buffer.from(['@fontsource-variable/dm-sans', 'lucide'].map(name =>
-      readFileSync(require.resolve(name + '/LICENSE'), 'utf8')).join('\n\n')),
+    'licenses.txt': Buffer.from(browserLicenses()),
   };
 }
 

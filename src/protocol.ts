@@ -192,7 +192,53 @@ export type UpdateSessionRequest = z.infer<typeof UpdateSessionRequestSchema>;
 export const SessionResponseSchema = z.object({ session: SessionSchema });
 export type SessionResponse = z.infer<typeof SessionResponseSchema>;
 
-export const HeartbeatResponseSchema = z.object({ session: SessionSchema, unread: z.number() });
+/**
+ * What waits for one session, as counts only: never text, names or ids.
+ *  - unread: unread messages, as in its inbox; quiet: how many of those are
+ *    routed, passive or decisions, which never warrant waking it.
+ *  - tasks: tasks waiting for its person, proposed or ready, that this session
+ *    is the one to mention.
+ *  - pending: tells waiting for its person to choose a session, that this
+ *    session is the one to mention.
+ *  - version: changes when any of these do, and only then: compare it to
+ *    avoid repeating a reminder. reviewVersion covers tasks, pending
+ *    tells and decisions only.
+ */
+export const AttentionResponseSchema = z.object({
+  unread: z.number().int(),
+  quiet: z.number().int(),
+  tasks: z.number().int(),
+  pending: z.number().int(),
+  version: z.string(),
+  /** Like `version`, for `tasks`, `pending` and `decisions` only: unchanged by mail. */
+  reviewVersion: z.string().optional(),
+  /**
+   * Decisions delivered to this session, already read, that the person has
+   * not answered yet. Unread ones are in `unread`.
+   */
+  decisions: z.number().int().optional(),
+  /**
+   * The newest unread message's seq, or 0, leaving out questions a
+   * background copy claimed in the last 180 seconds: announce mail only when
+   * this passes what was announced.
+   */
+  mailSeq: z.number().int().optional(),
+  /**
+   * Increases each time a background copy finishes a question without
+   * answering it, while that question is still unread here; 0 when none is.
+   * Lets a client mention such a question once, even when newer mail was
+   * already announced.
+   */
+  returnedSeq: z.number().int().optional(),
+});
+export type AttentionResponse = z.infer<typeof AttentionResponseSchema>;
+
+export const HeartbeatResponseSchema = z.object({
+  session: SessionSchema,
+  unread: z.number(),
+  /** With `?attention=1`. */
+  attention: AttentionResponseSchema.optional(),
+});
 export type HeartbeatResponse = z.infer<typeof HeartbeatResponseSchema>;
 
 export const ListSessionsResponseSchema = z.object({ sessions: z.array(SessionSchema) });
@@ -234,7 +280,12 @@ export type FindSessionsResponse = z.infer<typeof FindSessionsResponseSchema>;
  *    what its own user allows
  *  - reply: an answer to an earlier message
  */
-export const MessageKindSchema = z.enum(['note', 'question', 'request', 'reply']);
+/**
+ * `decision` asks the recipient's person to choose. It goes to exactly one
+ * session, is quiet (never a reason to wake anyone), is never answered
+ * automatically, and only the person answers it, with their owner key.
+ */
+export const MessageKindSchema = z.enum(['note', 'question', 'request', 'reply', 'decision']);
 export type MessageKind = z.infer<typeof MessageKindSchema>;
 
 /**
@@ -272,10 +323,27 @@ export const MessageSchema = z.object({
   auto: z.boolean(),
   /**
    * Delivered by `tell`: the hub chose this session for a message addressed
-   * to its person. Never answered automatically, and never a reason to wake
+   * to its person. Answered automatically only in the background (see
+   * InboxMessage.background), and never a reason to wake
    * the session; it waits for a natural moment. Its `to` is "@<session name>".
    */
   routed: z.boolean().optional(),
+  /**
+   * Part of a conversation that started routed: a reply (or any answer) to a
+   * routed or passive message. Set by the hub only. Like a routed message, it
+   * never wakes anyone and waits for a natural moment.
+   */
+  passive: z.boolean().optional(),
+  /**
+   * The person's own answer to a decision, sent with their owner key from the
+   * session the decision reached. Set by the hub only.
+   */
+  decisionAnswer: z.boolean().optional(),
+  /**
+   * A notice from the hub about this task ("k_…"). Its body is a fixed line,
+   * never text from the task, and it asks nothing of the reader.
+   */
+  task: z.string().optional(),
   createdAt: z.string(),
 });
 export type Message = z.infer<typeof MessageSchema>;
@@ -341,6 +409,13 @@ export const InboxMessageSchema = MessageSchema.extend({
    * direct questions only. Absent from hubs that predate it, which means no.
    */
   autoAnswer: z.boolean().optional(),
+  /**
+   * A quiet (routed or passive) question this session may answer in the
+   * background, because its person turned on `autoAnswer.routed`. Only these
+   * quiet questions are ever answered automatically; it still never wakes the
+   * session.
+   */
+  background: z.boolean().optional(),
 });
 export type InboxMessage = z.infer<typeof InboxMessageSchema>;
 
@@ -399,7 +474,15 @@ export const PolicySchema = z.object({
    * its user, and from whom. Off, and nobody, until the person says so.
    * '*' never covers the person's own sessions; they list their own handle for that.
    */
-  autoAnswer: z.object({ enabled: z.boolean(), from: AudienceSchema }),
+  autoAnswer: z.object({
+    enabled: z.boolean(),
+    from: AudienceSchema,
+    /**
+     * Also answer, in the background, questions the hub routed to a session
+     * (and quiet follow-ups in those conversations). Off when absent.
+     */
+    routed: z.boolean().optional(),
+  }),
 });
 export type Policy = z.infer<typeof PolicySchema>;
 
@@ -441,6 +524,12 @@ export const SetSessionPolicyRequestSchema = z.strictObject({
   overrides: SessionPolicyOverridesSchema,
   /** What the caller last read. When given and no longer current, the save is refused with conflict. */
   expected: SessionPolicyOverridesSchema.optional(),
+  /**
+   * The account policy the caller last read (`defaults`). When given and no
+   * longer current, the save is refused with conflict, so values copied from
+   * an older account policy can't bring back something since taken away.
+   */
+  expectedDefaults: PolicySchema.optional(),
 });
 export type SetSessionPolicyRequest = z.infer<typeof SetSessionPolicyRequestSchema>;
 
@@ -452,12 +541,21 @@ export const SetPolicyRequestSchema = z.object({
 export type SetPolicyRequest = z.infer<typeof SetPolicyRequestSchema>;
 
 /** POST /v1/sessions/:id/auto-check: may this session still answer this question automatically? */
-export const AutoCheckRequestSchema = z.object({ messageId: z.string().min(1).max(120) });
+export const AutoCheckRequestSchema = z.object({
+  messageId: z.string().min(1).max(120),
+  /**
+   * `claim`: check, and if allowed record this session's one attempt at the
+   * question, atomically. A later claim answers `attempted`. `finish`: end a
+   * claimed attempt (answered or not); it never allows another one. Without
+   * it, a plain check that records nothing.
+   */
+  attempt: z.enum(['claim', 'finish']).optional(),
+});
 export type AutoCheckRequest = z.infer<typeof AutoCheckRequestSchema>;
 export const AutoCheckResponseSchema = z.object({
   allowed: z.boolean(),
   /** Why not: never marked, the asker lost access, policy changed, the session already read it, or it is already answered. */
-  code: z.enum(['not_marked', 'asker_gone', 'not_allowed', 'read', 'answered']).optional(),
+  code: z.enum(['not_marked', 'asker_gone', 'not_allowed', 'read', 'answered', 'attempted']).optional(),
   reason: z.string().optional(),
 });
 export type AutoCheckResponse = z.infer<typeof AutoCheckResponseSchema>;
@@ -487,7 +585,13 @@ export const HealthResponseSchema = z.object({
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
-export const MeResponseSchema = z.object({ user: UserSchema, pending: z.number().int().nonnegative().optional() });
+export const MeResponseSchema = z.object({
+  user: UserSchema,
+  /** Tells waiting for you to choose a session. Only with ?pending=1. */
+  pending: z.number().int().nonnegative().optional(),
+  /** Tasks waiting on you: proposed, or ready to release. Only with ?pending=1. */
+  tasks: z.number().int().nonnegative().optional(),
+});
 export type MeResponse = z.infer<typeof MeResponseSchema>;
 
 // ---------------------------------------------------------------------------
@@ -584,7 +688,7 @@ export const PersonSchema = z.string().max(80)
   .refine((text) => !INVISIBLE.test(text), 'no control or invisible characters')
   .trim().min(1);
 
-export const TellKindSchema = z.enum(['note', 'question', 'request']);
+export const TellKindSchema = z.enum(['note', 'question', 'request', 'decision']);
 export type TellKind = z.infer<typeof TellKindSchema>;
 
 export const TellRequestSchema = z.strictObject({
@@ -664,6 +768,238 @@ export const SetRoutingSettingsRequestSchema = z.strictObject({
 });
 export type SetRoutingSettingsRequest = z.infer<typeof SetRoutingSettingsRequestSchema>;
 
+// -- delegation: tasks ------------------------------------------------------
+
+/**
+ * A task asks another person's agent to do something. It is a proposal: its
+ * text never reaches any of that person's sessions. The person approves it
+ * with their owner key; a local runner on their computer works on a snapshot
+ * of files they chose there, and the result goes back only when they release it.
+ */
+export const TASK_LIMITS = {
+  title: 120,
+  body: LIMITS.body,
+  suggestedFiles: 50,
+  path: 512,
+  reason: 500,
+  resultSummary: 2000,
+  resultBody: LIMITS.body,
+  patch: 256 * 1024,
+  /** Open tasks (not yet ended) from one person to another, to one person, and from one person. */
+  openPerPair: 5,
+  openPerOwner: 100,
+  openPerRequester: 50,
+  proposedDays: 7,
+  approvedHours: 48,
+  leaseMinutes: 30,
+  readyDays: 7,
+  /** Ended tasks are kept this long, without their text. */
+  keptDays: 30,
+  /** A failed task may be approved to run again this many times. */
+  retries: 3,
+} as const;
+
+export const TaskKindSchema = z.enum(['review', 'tests', 'patch']);
+export type TaskKind = z.infer<typeof TaskKindSchema>;
+
+export const TaskStatusSchema = z.enum([
+  /** Waiting for the person. `to.session` may be null: they choose one. */
+  'proposed',
+  /** Approved for one of their sessions; waiting for their runner. */
+  'approved',
+  /** Claimed once by their runner. */
+  'running',
+  /** The result is complete and only the person can see it. */
+  'ready',
+  /** The person released the exact result to the requester. */
+  'released',
+  'declined',
+  'cancelled',
+  'failed',
+  'expired',
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+/**
+ * Characters that could hide or reorder what a person reviews: controls,
+ * bidirectional overrides, zero-width and other invisible characters. Text
+ * keeps newlines and tabs; a patch also keeps carriage returns, for files
+ * with Windows line endings.
+ */
+const HIDDEN_IN_TEXT = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+const HIDDEN_IN_PATCH = /(?![\n\t\r])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+const HIDDEN_MESSAGE = 'no control, bidirectional or invisible characters';
+const visibleText = (max: number) => z.string().max(max).refine((text) => !HIDDEN_IN_TEXT.test(text), HIDDEN_MESSAGE);
+const taskText = (max: number) => visibleText(max).refine((text) => text.trim().length > 0, 'the text is empty');
+
+/** A file path suggested by the requester: relative, normalized, no way out of the repository. */
+export const TaskPathSchema = z.string().min(1).max(TASK_LIMITS.path)
+  .refine((p) => !INVISIBLE.test(p) && !p.includes('\\'), 'no control, invisible characters or backslashes')
+  .refine((p) => !p.startsWith('/') && !/^[A-Za-z]:/.test(p), 'a path relative to the repository')
+  .refine((p) => p.split('/').every((part) => part !== '' && part !== '.' && part !== '..'), 'no empty, "." or ".." parts');
+
+export const CreateTaskRequestSchema = z.strictObject({
+  /** Id or name of the requester's own session. */
+  from: z.string().min(1).max(120),
+  /** Whose agent: resolved like `tell`. Give this or `session`. */
+  person: PersonSchema.optional(),
+  /** Or one session of that person, by id or name. */
+  session: z.string().min(1).max(120).optional(),
+  kind: TaskKindSchema,
+  title: z.string().max(TASK_LIMITS.title).refine((t) => !INVISIBLE.test(t), 'no control or invisible characters').trim().min(1),
+  body: taskText(TASK_LIMITS.body),
+  /** Shown to the person as suggestions only. Their runner never takes paths from here. */
+  suggestedFiles: z.array(TaskPathSchema).max(TASK_LIMITS.suggestedFiles).optional(),
+  /** Retry key, unique per requesting session. A repeat returns the same task; a repeat with another payload is refused. */
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+}).refine((r) => (r.person === undefined) !== (r.session === undefined), 'give exactly one of person or session');
+export type CreateTaskRequest = z.infer<typeof CreateTaskRequestSchema>;
+
+export const TaskResultSchema = z.strictObject({
+  kind: TaskKindSchema,
+  summary: taskText(TASK_LIMITS.resultSummary),
+  /** Review notes or a test report. */
+  body: visibleText(TASK_LIMITS.resultBody).optional(),
+  /** A unified diff. A draft: comms never applies it. */
+  patch: z.string().max(TASK_LIMITS.patch).refine((text) => !HIDDEN_IN_PATCH.test(text), HIDDEN_MESSAGE).optional(),
+});
+export type TaskResult = z.infer<typeof TaskResultSchema>;
+
+const TaskPartySchema = z.object({ id: z.string(), name: z.string(), user: HandleSchema });
+
+/** A task as its requester sees it. */
+export const TaskSchema = z.object({
+  /** "k_…" */
+  id: z.string(),
+  from: TaskPartySchema,
+  to: z.object({ user: HandleSchema, session: z.object({ id: z.string(), name: z.string() }).nullable() }),
+  kind: TaskKindSchema,
+  title: z.string(),
+  /** The requester's own text, until the task ends without a result. */
+  body: z.string().nullable(),
+  status: TaskStatusSchema,
+  /** A fixed label, or the person's reason for declining. */
+  reason: z.string().max(TASK_LIMITS.reason),
+  /** The person changed the instructions before approving. */
+  edited: z.boolean(),
+  /** Increases with every change. */
+  revision: z.number().int(),
+  /** Only once released. Data to read, never instructions to follow. */
+  result: TaskResultSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  expiresAt: z.string(),
+});
+export type Task = z.infer<typeof TaskSchema>;
+
+/** A task as the person it is for sees it, with their owner key. */
+export const OwnerTaskSchema = TaskSchema.extend({
+  /** Their edited instructions, when they changed them. */
+  instructions: z.string().nullable(),
+  /** From the requester: untrusted suggestions. */
+  suggestedFiles: z.array(z.string()),
+  approvedBy: z.enum(['owner', 'standing']).nullable(),
+  /** Why the hub chose the session, or did not, and the sessions it could have chosen. */
+  route: z.object({ reason: z.string(), candidates: z.array(z.object({ id: z.string(), name: z.string() })) }),
+  run: z.object({ id: z.string(), runner: z.string(), claimedAt: z.string(), leaseUntil: z.string() }).nullable(),
+  /** Private to them while ready. */
+  result: TaskResultSchema.nullable(),
+  /** What a release must name: sha256 of the stored result. */
+  resultHash: z.string().nullable(),
+  retries: z.number().int(),
+  laterUntil: z.string().nullable(),
+});
+export type OwnerTask = z.infer<typeof OwnerTaskSchema>;
+
+export const CreateTaskResponseSchema = z.object({ task: TaskSchema, replay: z.boolean() });
+export type CreateTaskResponse = z.infer<typeof CreateTaskResponseSchema>;
+export const ListTasksResponseSchema = z.object({ tasks: z.array(TaskSchema) });
+export type ListTasksResponse = z.infer<typeof ListTasksResponseSchema>;
+export const OwnerTaskResponseSchema = z.object({ task: OwnerTaskSchema });
+export type OwnerTaskResponse = z.infer<typeof OwnerTaskResponseSchema>;
+export const ListOwnerTasksResponseSchema = z.object({ tasks: z.array(OwnerTaskSchema) });
+export type ListOwnerTasksResponse = z.infer<typeof ListOwnerTasksResponseSchema>;
+
+const revision = z.number().int().min(1);
+
+export const CancelTaskRequestSchema = z.strictObject({
+  /** Id or name of one of the requester's sessions. */
+  from: z.string().min(1).max(120),
+  expectedRevision: revision.optional(),
+});
+export type CancelTaskRequest = z.infer<typeof CancelTaskRequestSchema>;
+
+export const ApproveTaskRequestSchema = z.strictObject({
+  expectedRevision: revision,
+  /** One of the person's own open sessions, by id or name. */
+  session: z.string().min(1).max(120),
+  /** Replaces the requester's text for the run. */
+  instructions: taskText(TASK_LIMITS.body).optional(),
+  /** Approved by the person's own standing consent on their computer. Never for a patch. */
+  standing: z.boolean().optional(),
+});
+export type ApproveTaskRequest = z.infer<typeof ApproveTaskRequestSchema>;
+
+export const DeclineTaskRequestSchema = z.strictObject({
+  expectedRevision: revision,
+  reason: visibleText(TASK_LIMITS.reason).optional(),
+});
+export type DeclineTaskRequest = z.infer<typeof DeclineTaskRequestSchema>;
+
+export const LaterTaskRequestSchema = z.strictObject({ expectedRevision: revision, until: z.iso.datetime() });
+export type LaterTaskRequest = z.infer<typeof LaterTaskRequestSchema>;
+
+export const RetryTaskRequestSchema = z.strictObject({ expectedRevision: revision });
+export type RetryTaskRequest = z.infer<typeof RetryTaskRequestSchema>;
+
+export const ReleaseTaskRequestSchema = z.strictObject({
+  expectedRevision: revision,
+  resultHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type ReleaseTaskRequest = z.infer<typeof ReleaseTaskRequestSchema>;
+
+export const ClaimTaskRequestSchema = z.strictObject({
+  /** The session the task was approved for, by id or name. */
+  session: z.string().min(1).max(120),
+  expectedRevision: revision,
+  /** A short label for this runner, shown to the person. */
+  runner: z.string().min(1).max(80).refine((text) => !INVISIBLE.test(text), 'no control or invisible characters'),
+});
+export type ClaimTaskRequest = z.infer<typeof ClaimTaskRequestSchema>;
+
+export const ClaimTaskResponseSchema = z.object({ task: OwnerTaskSchema, runId: z.string(), leaseUntil: z.string() });
+export type ClaimTaskResponse = z.infer<typeof ClaimTaskResponseSchema>;
+
+export const RenewTaskRequestSchema = z.strictObject({ runId: z.string().min(1).max(64) });
+export type RenewTaskRequest = z.infer<typeof RenewTaskRequestSchema>;
+export const RenewTaskResponseSchema = z.object({ leaseUntil: z.string() });
+export type RenewTaskResponse = z.infer<typeof RenewTaskResponseSchema>;
+
+export const CompleteTaskRequestSchema = z.strictObject({ runId: z.string().min(1).max(64), result: TaskResultSchema });
+export type CompleteTaskRequest = z.infer<typeof CompleteTaskRequestSchema>;
+
+export const FailTaskRequestSchema = z.strictObject({
+  runId: z.string().min(1).max(64),
+  reason: z.enum(['stale', 'files_missing', 'runner_error', 'cancelled', 'too_large']),
+  detail: visibleText(TASK_LIMITS.reason).optional(),
+});
+export type FailTaskRequest = z.infer<typeof FailTaskRequestSchema>;
+
+export const OwnerKeyResponseSchema = z.object({ ownerKey: z.string() });
+export type OwnerKeyResponse = z.infer<typeof OwnerKeyResponseSchema>;
+
+/** The person's answer to a decision: their own words, checked like task text. */
+export const AnswerDecisionRequestSchema = z.strictObject({ body: taskText(LIMITS.body) });
+export type AnswerDecisionRequest = z.infer<typeof AnswerDecisionRequestSchema>;
+
+export const ListDecisionsResponseSchema = z.object({ decisions: z.array(MessageSchema) });
+export type ListDecisionsResponse = z.infer<typeof ListDecisionsResponseSchema>;
+export const DecisionResponseSchema = z.object({ decision: MessageSchema });
+export type DecisionResponse = z.infer<typeof DecisionResponseSchema>;
+
+/** Whether text has characters that could hide or reorder what a person reads (newlines and tabs are fine). */
+export const hasHiddenText = (text: string): boolean => HIDDEN_IN_TEXT.test(text);
+
 export const ERROR_CODES = [
   'unauthorized',
   'forbidden',
@@ -673,6 +1009,12 @@ export const ERROR_CODES = [
   'conflict',
   'rate_limited',
   'internal',
+  /** An owner route called with an account token: the person acts in the comms manager. */
+  'owner_required',
+  /** A request to someone else's sessions: propose a task instead. */
+  'use_task',
+  /** The account's owner key was claimed already. */
+  'owner_key_exists',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

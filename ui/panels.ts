@@ -1,9 +1,10 @@
 import { ArrowRight, ChevronLeft, ChevronRight, Crown, Globe, KeyRound, Mail, MessagesSquare, Pencil, Plus, Power, Trash2 } from 'lucide';
 import { HubClient } from '../src/client.ts';
-import type { CreateUserResponse, JoinResponse, Message, Session, User } from '../src/protocol.ts';
+import type { CreateUserResponse, JoinResponse, Message, Session, Tell, User } from '../src/protocol.ts';
 import { changeRouting, routingData } from '../src/routing-controls.ts';
-import { compose, deliveryNotice, randomKey } from './compose.ts';
+import { compose, randomKey } from './compose.ts';
 import { routingView } from './routing.ts';
+import { sentTasks } from './tasks.ts';
 import { handleInput, invitationRows, newInvite } from './invitations.ts';
 import { permissions, sessionPanel, toggle } from './permissions.ts';
 import { dialog, dismiss, errorText, panel } from './dialog.ts';
@@ -16,7 +17,7 @@ export interface Workspace {
   user: User | null;
   sessions: Session[];
   refresh(): Promise<void>;
-  filter(page: 'sessions' | 'messages', query: string): void;
+  filter(page: 'sessions' | 'messages', query: string, receipt?: Tell): void;
   current(): boolean;
 }
 
@@ -319,7 +320,7 @@ export class Panels {
 
   private replaceToken(user: User) {
     panel('Replace token for @' + user.name + '?', [
-      el('p', '', 'The old token stops working immediately on every device. This user will need the new token to reconnect.'),
+      el('p', '', 'The old token and task approval key stop working immediately on every device. This user will need the new token to reconnect and can enable task approvals again on one trusted computer.'),
     ], { submit: { label: 'Replace token', destructive: true, save: async () => {
       this.showToken(await this.workspace.client.adminRotateToken(user.name), 'Token replaced');
     } } });
@@ -345,7 +346,7 @@ export class Panels {
     const next = square('Next sessions', ChevronRight, () => this.map(sessions, page + 1));
     previous.disabled = page === 0;
     next.disabled = page + 1 === pages;
-    const content = [network(slice, s => this.session(s))];
+    const content = [network(slice, s => this.session(s), undefined, this.workspace.user?.name)];
     if (pages > 1) content.push(el('div', 'paging', previous, 'Page ' + (page + 1) + ' of ' + pages, next));
     panel('Session map', content, { wide: true });
   }
@@ -372,7 +373,7 @@ export class Panels {
     if (mine) content.push(el('div', 'panel-actions owner-actions',
       button('Edit session', () => this.edit(s), 'quiet', Pencil),
       s.status === 'online' && button('Mark offline', () => this.disconnect(s), 'danger-text', Power)));
-    const form = panel('Session details', content);
+    const form = panel('Session details', content, { session: s.id });
     if (!mine) return;
     const loading = el('small', '', 'Loading session permissions…');
     form.querySelector('.dialog-body')!.append(loading);
@@ -381,7 +382,7 @@ export class Panels {
       if (!form.isConnected || !dialog.open || !this.workspace.current()) return;
       sessionPanel(s, content.slice(0, 1), content.slice(1), {
         defaults, overrides, save: async next => {
-          await client.setSessionPolicy(s.id, next, overrides);
+          await client.setSessionPolicy(s.id, next, overrides, defaults);
           this.done('Permissions saved for ' + s.name);
         },
       });
@@ -420,17 +421,46 @@ export class Panels {
     } } });
   }
 
-  routing() {
+  routing(receipt?: Tell) {
     const { user, client } = this.workspace;
     if (!user) return;
-    const view = routingView(() => routingData(client, user.name), action => changeRouting(client, action));
+    const view = routingView(() => routingData(client, user.name), action => changeRouting(client, action), tell => {
+      dismiss();
+      this.workspace.filter('sessions', '', tell);
+    }, receipt);
     panel('Routing', [view], { subtitle: 'Messages sent by name to or from @' + user.name + '.' });
   }
 
-  compose(session?: Session, reply?: Message) {
+  tasks() {
+    const { client } = this.workspace;
+    const area = el('div', '', el('p', 'description', 'Loading…'));
+    panel('Tasks', [el('p', 'description', 'Run comms open on your computer to review incoming requests. Your approval key stays on that device.'),
+      button('New task', () => this.compose(undefined, undefined, true), 'secondary', Plus), area], { wide: true });
+    void client.tasks(50).then(tasks => {
+      if (!this.workspace.current() || !area.isConnected) return;
+      area.replaceChildren(sentTasks(tasks, task => panel('Cancel task?', [el('p', '', task.title)], {
+        submit: { label: 'Cancel task', destructive: true, save: async () => {
+          if (!this.workspace.current()) return;
+          await client.cancelTask(task.id, { from: task.from.id, expectedRevision: task.revision });
+          if (this.workspace.current()) this.tasks();
+        } },
+      })));
+    }).catch(e => area.replaceChildren(el('p', 'error', errorText(e))));
+  }
+
+  compose(session?: Session, reply?: Message, startTask = false) {
     const { user, sessions, client } = this.workspace;
     if (!user) return;
     compose({
+      startTask,
+      task: async request => {
+        const sender = await this.join();
+        if (!this.workspace.current()) return;
+        const { task } = await client.createTask({ ...request, from: sender.id });
+        if (!this.workspace.current()) return;
+        toast('Proposed to @' + task.to.user);
+        this.tasks();
+      },
       subtitle: 'Sending as @' + user.name + ' from this browser.',
       tell: async request => {
         const sender = await this.join();
@@ -438,12 +468,11 @@ export class Panels {
         const { tell } = await client.tell({ ...request, from: sender.id });
         if (!this.workspace.current()) return;
         dismiss();
-        toast(deliveryNotice(tell));
-        if (tell.status === 'delivered') this.workspace.filter('messages', '');
-        else this.routing();
+        if (tell.status === 'delivered') this.workspace.filter('messages', '', tell);
+        else this.routing(tell);
       },
       direct: {
-        targets: sessions.filter(s => this.canMessage(s)), session, reply,
+        user: user.name, targets: sessions.filter(s => this.canMessage(s)), session, reply,
         send: async request => {
           // Never send as someone's coding agent, even if this user owns it.
           const sender = await this.join();
@@ -493,7 +522,8 @@ export class Panels {
               el('span', '', recipient(m, this.workspace.sessions)), kindLabels(m)),
             el('p', 'body', m.body),
             el('div', 'thread-meta', stamp(m.createdAt),
-              user && m.from.id !== this.senderId && !isHubNotice(m) && button('Reply', () => this.compose(undefined, m), 'quiet', Mail)));
+              user && m.kind === 'decision' && m.from.user !== user.name && el('small', '', 'Answer personally with comms decide or in the local app under Routing → Decisions.'),
+              user && m.kind !== 'decision' && m.from.id !== this.senderId && !isHubNotice(m) && button('Reply', () => this.compose(undefined, m), 'quiet', Mail)));
           list.append(item);
           open.lastSeq = m.seq;
           ids.push(m.id);

@@ -64,8 +64,8 @@ describe('who a tell is for', () => {
     expect(await code(tell('nobody'))).toBe('not_found');
     expect(await code(tell('an'))).toBe('not_found');
     // Invisible characters cannot slip a different name past a reader.
-    expect(await code(tell('c​y'))).toBe('invalid_request');
-    expect(await code(tell('cy‮'))).toBe('invalid_request');
+    expect(await code(tell('c\u200by'))).toBe('invalid_request');
+    expect(await code(tell('cy\u202e'))).toBe('invalid_request');
     expect(await code(tell('   '))).toBe('invalid_request');
     expect(await code(ben.client.tell({ from: web.id, person: 'cy', body: '  \n ' }))).toBe('invalid_request');
     // The hub's own sender is nobody to tell.
@@ -183,8 +183,10 @@ describe('permissions', () => {
     await ana.client.setSessionPolicy(api.id, { receiveFrom: '*' });
     expect(await code(tell())).toBe('forbidden');
 
+    // Requests to another person are tasks now, under the same setting.
+    expect(await code(tell('request'))).toBe('use_task');
     await ana.client.setPolicy(policy({ receiveRequestsFrom: [] }));
-    expect(await code(tell('request'))).toBe('forbidden');
+    expect(await code(ben.client.createTask({ from: web.id, person: 'ana', kind: 'review', title: 'r', body: 'r', requestId: 'request_1' }))).toBe('forbidden');
     // A session that turns ben away is skipped; the other one gets it.
     await ana.client.setSessionPolicy(api.id, { receiveFrom: [] });
     expect((await tell('note')).tell.to?.id).toBe(ops.id);

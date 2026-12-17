@@ -4,6 +4,7 @@
 }
 :root {
   color-scheme: light;
+  scrollbar-gutter: stable;
   --ink: #171b27;
   --body: #374052;
   --muted: #646e81;
@@ -12,6 +13,10 @@
   --line: #e3e7ee;
   --edge: #d9dfe9;
   --green: #08764c;
+  --amber: #945000;
+  --signal: #3c65f9;
+  --surface: white;
+  --ease-out: cubic-bezier(.2,.78,.26,1);
   --danger: #bf3041;
   --small-shadow: 0 1px 2px #2335560a;
   --shadow: 0 10px 30px -7px #2239691c, 0 2px 5px #22396909;
@@ -126,7 +131,7 @@ nav a[aria-current]::after { position: absolute; content: ''; inset: auto 0 -1px
   background-image: radial-gradient(circle, #dce3f0 .85px, transparent 1.05px), radial-gradient(ellipse at center, #edf2ff99, transparent 68%);
   background-position: center; background-size: 17px 17px, 100% 100%;
 }
-.network { height: 328px; border-radius: 15px; border: 1px solid #dfe5ef; }
+.network { height: 352px; border-radius: 16px; border: 1px solid #dfe5ef; }
 .legend {
   position: absolute; z-index: 1; top: 17px; left: 22px; display: flex; align-items: center; gap: 15px;
   color: #505c70; font-size: 12.5px; font-weight: 500;
@@ -138,11 +143,11 @@ nav a[aria-current]::after { position: absolute; content: ''; inset: auto 0 -1px
   background: white; border: 1px solid var(--edge); box-shadow: var(--small-shadow);
 }
 .more-nodes { position: absolute; bottom: 12px; right: 14px; z-index: 1; font-size: 12px; min-height: 29px; padding: 0 9px; color: var(--blue); }
-.diagram { position: absolute; inset: 30px 0 2px; }
+.diagram { position: absolute; inset: 36px 0 6px; container-type: inline-size; }
 .diagram > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; }
-.diagram path.online { stroke: #99b4ff; stroke-width: 1.6; }
+.diagram path { transition: stroke .24s, stroke-width .24s; }
+.diagram path.online { stroke: #acbff0; stroke-width: 1.5; }
 .diagram path.offline { stroke: #bec9da; stroke-width: 1.5; stroke-dasharray: 5 5; }
-.diagram path.packet { stroke: #4772ff; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 2.8 100.2; }
 .center-node, .map-node { position: absolute; translate: -50% -50%; }
 .center-node {
   width: 68px; height: 68px; top: 50%; left: 50%; background: #345cf6; border-radius: 20px;
@@ -155,12 +160,18 @@ nav a[aria-current]::after { position: absolute; content: ''; inset: auto 0 -1px
 }
 .center-node::after { inset: -53px; border-color: #c7d6ff88; background: #7394ff08; }
 .map-node {
-  width: clamp(198px, 18%, 210px); display: flex; align-items: center; gap: 11px; justify-content: start;
-  border-radius: 12px; border: 1px solid #d9e0ec; background: white; padding: 11px 15px 11px 12px;
-  min-height: 62px; box-shadow: 0 2px 4px #19356b09, 0 5px 14px -5px #19356b11;
+  width: clamp(198px, 23%, 242px); display: flex; align-items: center; gap: 11px; justify-content: start;
+  border-radius: 13px; border: 1px solid #d9e0ec; background: white; padding: 11px 14px 11px 12px;
+  min-height: 68px; box-shadow: 0 2px 4px #19356b09, 0 5px 14px -5px #19356b11;
+  transition: border-color .18s, box-shadow .18s, opacity .25s, transform .24s var(--ease-out);
   text-align: left; white-space: nowrap; line-height: 1.35;
 }
-button.map-node:hover:enabled { background: white; box-shadow: 0 5px 20px #19356b1a; border-color: #8da8ef; }
+button.map-node:hover:enabled, .map-node:focus-visible { background: white; box-shadow: 0 7px 22px #19356b1a; border-color: #8da8ef; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  button.map-node:hover:enabled:not(:active) { transform: translateY(-2px); }
+  tbody tr .chevron svg { transition: transform .18s, color .18s; }
+  tbody tr:hover .chevron svg { transform: translateX(2px); color: var(--blue); }
+}
 .connect-family { display: grid; gap: 10px; min-width: 0; }
 .node-meta, .stack { min-width: 0; display: grid; gap: 3px; }
 .node-meta { flex: 1; }
@@ -412,7 +423,7 @@ dialog .network { height: min(60vh, 480px); }
   .legend { left: 15px; top: 16px; gap: 11px; font-size: 12px; }
   .legend .devices { padding-left: 10px; }
   .network > .square { right: 9px; top: 9px; }
-  .network { height: 280px; }
+  .network { height: 308px; }
   .center-node { width: 50px; height: 50px; border-radius: 15px; }
   .center-node::before { inset: -20px; }
   .center-node::after { inset: -39px; }
@@ -498,6 +509,9 @@ dialog .network { height: min(60vh, 480px); }
     --line: #2a3244;
     --edge: #384358;
     --green: #6adead;
+    --surface: #1a2130;
+    --amber: #ffbf62;
+    --signal: #90adff;
     --danger: #ff8f9c;
     --shadow: 0 10px 35px #0004;
     background: #10141e;
@@ -523,7 +537,6 @@ dialog .network { height: min(60vh, 480px); }
   .center-node { box-shadow: 0 0 0 6px #172345, 0 0 0 7px #344c88, 0 0 40px #3966ea44; }
   .diagram path.online { stroke: #4e70b9; }
   .diagram path.offline { stroke: #445470; }
-  .diagram path.packet { stroke: #91afff; }
   button.map-node:hover:enabled { background: #222d42; }
   .agent-icon { background: #343d50; color: #cad5e8; }
   .agent-icon.claude-code, .agent-icon.claude-desktop, .agent-icon.claude { background: #493128; color: #ffa37d; }
@@ -550,29 +563,37 @@ dialog .network { height: min(60vh, 480px); }
 .audience select { min-width: 165px; }
 .audience input { flex-basis: 100%; }
 .audience > small { flex-basis: 100%; overflow-wrap: anywhere; }
-dialog:has(.session-view) { width: min(870px, calc(100% - 32px)); }
-.session-view {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: auto 1fr; gap: 16px 24px;
+/* Overlay the page so inspecting a session never reflows the map. */
+dialog.inspector {
+  position: fixed; inset: 0 0 0 auto; width: min(448px, 100vw); height: 100dvh; max-height: none; margin: 0;
+  background: var(--surface); border: 0; border-left: 1px solid var(--line); border-radius: 0;
+  box-shadow: -16px 0 50px -16px #111d411f; animation: none;
 }
+.inspector::backdrop { background: #10193c15; backdrop-filter: none; }
+.inspector form { height: 100%; display: flex; flex-direction: column; }
+.inspector .dialog-head { padding-bottom: 17px; border-bottom: 1px solid var(--line); }
+.inspector .dialog-head h2 { font-size: 18px; }
+.inspector .dialog-body { overflow-y: auto; align-content: start; padding-block: 23px; flex: 1; }
+.inspector .dialog-foot { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+.inspector .person { min-width: 0; gap: 8px; }
+.inspector .person .stack { flex: 1; }
+.inspector .person strong { font-size: 16px; white-space: normal; }
+.inspector .person .status { margin-left: 0; }
+.inspector .detail { grid-template-columns: 93px minmax(0, 1fr); }
+.inspector dd { color: var(--ink); }
+.inspector .detail + .detail { border-top: 1px solid var(--line); }
+.inspector .detail { padding-block: 10px; }
+.inspector .detail code { overflow-wrap: anywhere; }
+.session-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .session-identity, .session-meta { display: grid; gap: 12px; min-width: 0; align-content: start; }
-.session-identity .person { gap: 8px; min-width: 0; }
-.session-identity .person strong { font-size: 16px; }
-.session-meta .detail { grid-template-columns: 93px minmax(0, 1fr); }
-.session-meta .detail code { overflow-wrap: anywhere; }
-.session-rules { grid-area: 1 / 2 / 3 / 3; border-left: 1px solid var(--line); padding-left: 24px; align-content: start; }
+.session-rules { border: solid var(--line); border-width: 1px 0; padding: 20px 0; }
 .session-rules-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .session-rules-title svg { color: var(--blue); }
 .session-rules-title button { font-size: 12.5px; min-height: 28px; padding: 0 3px; }
-.session-rules .dropdown { flex: 0 1 205px; min-width: 0; }
+.session-rules .dropdown { flex: 0 1 198px; min-width: 0; }
 .session-rules select { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .session-rules .description { margin: -5px 0 3px; }
 form[aria-busy=true] .session-view { pointer-events: none; }
-@media (max-width: 805px) {
-  dialog:has(.session-view) { width: min(480px, calc(100% - 24px)); }
-  .session-view { grid-template-columns: minmax(0, 1fr); }
-  .session-rules { grid-area: auto; border: solid var(--line); border-width: 1px 0; padding: 14px 0; }
-  dialog:has(.session-view) .dialog-foot { position: sticky; bottom: 0; background: Canvas; z-index: 1; padding-block: 12px; }
-}
 @media (max-width: 445px) {
   .session-rules .dropdown { flex-basis: 100%; }
   .session-identity .person { gap: 5px; }
@@ -615,9 +636,173 @@ dialog:has(.routing) { width: min(650px, calc(100% - 24px)); }
 .route-actions .dropdown { flex: 1 1 205px; min-width: 0; max-width: 100%; }
 .route-actions select { width: 100%; text-overflow: ellipsis; }
 .route-receipt { gap: 5px; }
+.task-view, .task-fields, .task-list, .task-row, .task-result {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0;
+}
+.task-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.task-tabs button[aria-pressed=true] { color: var(--blue); background: var(--faint); }
+.task-tabs button:last-child { margin-left: auto; }
+dialog:has(.task-settings) { width: min(640px, calc(100% - 24px)); }
+dialog:has(.task-settings, .task-fields:not([hidden])) .dialog-foot {
+  position: sticky; bottom: 0; z-index: 1; background: var(--surface); flex-wrap: wrap;
+}
+.task-picker { display: grid; gap: 6px; min-width: 0; }
+.task-picker input { width: 100%; min-width: 0; }
+.task-files:empty { display: none; }
+.task-files { color: var(--ink); unicode-bidi: plaintext; }
+.task-settings { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; }
+.task-settings select { text-overflow: ellipsis; }
+dialog:has(.task-settings) input[type=file]::file-selector-button {
+  border: 0; border-radius: 6px; padding: 6px 10px; background: var(--faint); color: var(--blue);
+  font: inherit; font-weight: 550; margin-right: 10px; cursor: pointer;
+}
+.task-row {
+  border: 1px solid var(--line); border-radius: 13px; padding: 20px; gap: 8px; overflow-wrap: anywhere;
+  box-shadow: var(--small-shadow); background: var(--surface);
+}
+.task-row .route-line { margin-bottom: 6px; }
+.task-row .route-line strong { min-width: 0; }
+.task-row h3 { font-size: 17px; }
+.task-row blockquote { white-space: pre-wrap; max-height: 12em; overflow: auto; color: var(--body); unicode-bidi: plaintext; }
+.task-row .route-actions:not(:empty) { margin-top: 8px; }
+.task-row .kind.proposed { color: var(--amber); background: color-mix(in srgb, var(--amber) 9%, transparent); }
+.task-row .kind.ready, .task-row .kind.released { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
+.task-result { gap: 6px; }
+.task-result pre { white-space: pre-wrap; padding: 14px; border-radius: 8px; max-height: 42vh; overflow: auto;
+  background: var(--faint); font-size: 12.5px; overflow-wrap: anywhere; margin: 0; unicode-bidi: plaintext; }
+.task-consent { display: flex; gap: 10px; align-items: start; color: var(--body); font-size: 13px; }
+.task-consent input { flex: none; min-height: 0; width: 16px; height: 16px; margin: 2px 0; }
+.task-history summary { cursor: pointer; color: var(--muted); font-weight: 550; }
+.task-history .task-row { margin-top: 12px; }
+@media (max-width: 520px) {
+  .task-settings { grid-template-columns: minmax(0, 1fr); }
+  .task-tabs button { padding-inline: 7px; font-size: 13px; }
+  .task-row { padding: 15px; }
+}
+.route-receipt .quiet { min-height: 30px; font-size: 12.5px; gap: 5px; }
+.route-receipt .quiet svg { width: 15px; }
 .kind.delivered { background: color-mix(in srgb, var(--green) 9%, transparent); color: var(--green); }
-.kind.queued { color: var(--blue); background: color-mix(in srgb, var(--blue) 9%, transparent); }
+.kind.queued { color: var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); }
 @media (max-width: 520px) {
   .route-section { padding: 15px; }
   .route-actions .dropdown { flex-basis: 100%; }
+}
+
+/* A presence dot means online. Only a confirmed send can draw a packet. */
+.diagram path:is(.pointed, .selected, [data-leg]) { stroke: var(--signal); stroke-width: 2.2; }
+.diagram .map-node:is(.selected, [data-leg]) {
+  border-color: var(--signal); box-shadow: 0 0 0 3px #4266ff1c, 0 5px 18px -8px #4163df66;
+}
+.diagram:has(.selected) .map-node:not(.selected) { opacity: .58; }
+.diagram:has(.selected) path:not(.selected) { opacity: .45; }
+.diagram path.packet {
+  stroke: #fff; stroke-width: 4.5; stroke-linecap: round; stroke-dasharray: 4 101;
+  opacity: 0; filter: drop-shadow(0 0 1.5px #194dff) drop-shadow(0 0 4px #194dff);
+}
+.route-check, .route-clock, .map-endpoint {
+  position: absolute; display: grid; place-items: center; pointer-events: none;
+  background: var(--signal); color: var(--surface); box-shadow: 0 0 0 3px var(--surface);
+}
+.route-check { width: 21px; height: 21px; top: -8px; right: -6px; border-radius: 50%; }
+.route-check svg { stroke-width: 3; }
+.route-clock { width: 26px; height: 26px; bottom: -6px; right: -6px; border-radius: 50%; background: #ffbb45; color: #4c2a00; }
+.map-endpoint {
+  top: 90%; left: 50%; translate: -50% -50%; border-radius: 9px; padding: 5px 9px;
+  max-width: 25%; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+}
+.map-endpoint.out { top: 10%; }
+.diagram[data-outcome="queued"] .center-node::before { background: #ffb02018; border-color: #edab43; }
+.diagram[data-outcome="queued"] .center-node::after { border-color: #eda33255; }
+@media (prefers-reduced-motion: no-preference) {
+  .diagram.playing .packet.in { animation: transmit .72s linear; }
+  .diagram.playing .packet.out { animation: transmit .72s linear .63s reverse; }
+  .diagram.playing .center-node { animation: signal .5s var(--ease-out) .51s; }
+  .diagram.playing .map-node[data-leg="in"] { animation: signal .45s var(--ease-out); }
+  .diagram.playing .map-node[data-leg="out"] { animation: receive 1.46s var(--ease-out); }
+  .diagram.playing :is(.route-check, .map-endpoint.out) { animation: confirm .35s var(--ease-out) 1.1s backwards; }
+  .diagram.playing .route-clock { animation: confirm .35s var(--ease-out) .65s backwards; }
+  .diagram.playing path[data-leg="out"] { animation: connect-leg .76s ease-in; }
+}
+@keyframes transmit {
+  0% { opacity: 0; stroke-dashoffset: -12; }
+  20%, 80% { opacity: 1; }
+  100% { opacity: 0; stroke-dashoffset: -100; }
+}
+@keyframes signal { 45% { scale: 1.065; } }
+@keyframes confirm { from { scale: .6; opacity: 0; } 65% { scale: 1.12; } }
+@keyframes connect-leg { 0%, 85% { stroke: color-mix(in srgb, var(--signal) 40%, var(--surface)); stroke-width: 1.5; } }
+@keyframes receive {
+  0%, 70% { border-color: var(--edge); box-shadow: var(--small-shadow); scale: 1; }
+  85% { scale: 1.045; box-shadow: 0 0 0 5px #446bff21, 0 0 34px #446bff40; }
+}
+@container (max-width: 780px) {
+  .network .map-node { width: min(31%, 190px); gap: 8px; padding: 9px; }
+  .map-node .agent-icon { width: 30px; height: 30px; }
+  .map-node .dot { position: absolute; right: 7px; top: 7px; }
+  .map-node .node-meta { padding-right: 4px; }
+  .map-node .node-meta strong { font-size: 13px; }
+  .network .center-node { width: 56px; height: 56px; border-radius: 17px; }
+}
+@container (max-width: 545px) {
+  .network .map-node { width: 35%; min-height: 62px; padding: 7px; gap: 5px; }
+  .map-node .agent-icon { width: 24px; height: 24px; }
+  .map-node .dot { top: -1px; right: 0; }
+  .map-node .node-meta { padding: 0; }
+  .map-node .node-meta strong { font-size: 12px; }
+  .network .center-node { width: 43px; height: 43px; border-radius: 13px; }
+  .map-endpoint { padding: 4px; font-size: 10px; max-width: 21%; }
+}
+@container (max-width: 430px) {
+  .network .map-node { min-height: 67px; padding: 6px; flex-direction: column; gap: 4px; justify-content: center; }
+  .map-node .node-meta { display: block; text-align: center; flex: none; width: 100%; }
+  .map-node .node-meta strong { display: block; font-size: 11.5px; }
+  .map-node .node-device span { display: block; max-width: 100%; white-space: nowrap; margin: auto; }
+  .map-node .agent-icon { width: 22px; height: 22px; }
+  .map-node .agent-icon svg { width: 15px; }
+  .network .center-node { width: 36px; height: 36px; border-radius: 11px; }
+}
+
+/* The same receipt works beside the map and on the Routing page. */
+.route-activity {
+  display: flex; align-items: center; gap: 6px; margin: 14px 0; padding: 14px 16px 14px 20px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--small-shadow);
+}
+.route-activity[data-outcome="queued"] { --end: var(--amber); }
+.route-label { flex: 1; min-width: 0; display: grid; gap: 5px; overflow-wrap: anywhere; }
+.route-path { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.route-path strong { min-width: 0; color: var(--ink); }
+.route-path img { width: 22px; height: 22px; }
+.leg { flex: 0 1 41px; min-width: 13px; height: 2px; border-radius: 3px; background: #91aaf460; }
+.outcome {
+  padding: 3px 8px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 7px; color: var(--end, var(--green)); font-size: 12px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+[data-outcome="queued"] .leg:last-of-type {
+  height: 0; border-bottom: 2px dotted color-mix(in srgb, var(--amber) 55%, transparent);
+}
+.route-activity.playing .leg::before {
+  content: ''; display: block; width: 100%; height: 2px; background: var(--signal); transform-origin: left;
+  animation: draw-leg .55s var(--ease-out) both;
+}
+.route-activity.playing .leg:last-of-type::before { animation-delay: .62s; }
+.route-activity[data-outcome="queued"] .leg:last-of-type::before { display: none; }
+.route-activity.playing img { animation: signal .45s .46s; }
+@keyframes draw-leg { from { transform: scaleX(0); } }
+.routing .route-activity { margin: 0; }
+@media (max-width: 620px) {
+  .route-activity { padding: 12px; gap: 0; align-items: start; }
+  .route-label { padding-top: 5px; }
+  .route-path { gap: 5px; flex-wrap: wrap; font-size: 12px; }
+  .leg { flex-basis: 15px; }
+  .route-path img { width: 18px; height: 18px; }
+  .route-label small { font-size: 11.5px; }
+}
+@media (max-width: 430px) {
+  .route-activity { position: relative; padding: 11px; }
+  .route-activity .square { position: absolute; bottom: 8px; right: 6px; }
+  .route-activity .square:first-of-type { right: 38px; }
+  .route-path { font-size: 11.5px; gap: 4px; }
+  .route-label small { min-height: 29px; margin-right: 60px; }
+  .outcome { padding: 2px 5px; font-size: 11px; }
 }

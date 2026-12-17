@@ -13,12 +13,13 @@
  *     notes, broadcasts and routed tells are left to the hooks.
  *
  * And one way a message is answered without reaching it: when the person
- * allows automatic answers, a direct question goes to a read-only copy of
+ * allows automatic answers, an eligible question goes to a read-only copy of
  * the conversation (fork.ts) and the session itself never sees it. If the
  * copy cannot answer, the question stays unread and the hooks mention it at
  * the next natural moment; it is not pushed or held as urgent.
  */
 import { randomUUID } from 'node:crypto';
+import { reviewSignal } from '../../attention.ts';
 import type { AdapterContext, AgentAdapter, DeliveryOutcome } from '../../adapter.ts';
 import { MCP_SERVER_NAME, renderPeerMessage, shouldWakeSession, TOOL_READ_INBOX } from '../../adapter.ts';
 import { autoAnswer, wantsAutoAnswer } from '../../fork.ts';
@@ -73,9 +74,11 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
   const answered = new Set<string>();
   const givenBack = new Set<string>();
   let lastUnread: InboxMessage[] = [];
+  let readThrough = 0;
   let stopping = new AbortController();
+  let reviewTimer: NodeJS.Timeout | undefined;
   const unreadEntries = (messages: InboxMessage[]) => messages
-    .filter((m) => !forking.has(m.id) && !answered.has(m.id))
+    .filter((m) => m.seq > readThrough && !forking.has(m.id) && !answered.has(m.id))
     .map((m) => ({ id: m.id, seq: m.seq, waiting: isWaitedOn(m) && !givenBack.has(m.id) }));
 
   const save = (context: AdapterContext, change: Partial<RunState>): void => {
@@ -122,6 +125,32 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
         unread: [], updatedAt: new Date().toISOString(),
       };
       save(context, {});
+      // Session hooks and model turns never wait on this probe. Cache only a
+      // count-derived signal, and discard late responses after /clear.
+      const lifetime = stopping.signal;
+      let probing = false;
+      const probe = async () => {
+        if (probing || lifetime.aborted) return;
+        probing = true;
+        try {
+          const signal = AbortSignal.any([lifetime, AbortSignal.timeout(5000)]);
+          // An answer in the terminal can mark a decision read without an
+          // event on this stream. Only retire messages known before the
+          // check, so a new arrival during the request is never hidden.
+          const newest = lastUnread.at(-1)?.seq ?? 0;
+          const info = await context.client.attention(context.session.id, signal);
+          if (signal.aborted) return;
+          const review = reviewSignal(info);
+          const cleared = info.unread === 0 && newest > readThrough;
+          if (cleared) readThrough = newest;
+          if (cleared || review?.version !== state?.review?.version) {
+            save(context, { review, unread: unreadEntries(lastUnread) });
+          }
+        } catch { /* Old or offline hub. Normal mail still works. */ }
+        finally { probing = false; }
+      };
+      void probe();
+      reviewTimer = setInterval(probe, 15_000).unref();
       context.log(
         channel
           ? 'comms: channel loaded; messages someone is waiting on are pushed into this session'
@@ -130,7 +159,7 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
     },
 
     async deliver(message, context): Promise<DeliveryOutcome> {
-      if (!isWaitedOn(message)) return 'none';
+      if (!isWaitedOn(message) && !message.background) return 'none';
       if (answered.has(message.id)) return 'shown';
       if (forking.has(message.id) || givenBack.has(message.id)) return 'none';
       const current = sessionKey();
@@ -154,11 +183,12 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
             // Declined, failed, or no longer allowed: the session sees it at its next prompt, unhurried.
             givenBack.add(message.id);
           }
-          save(context, { unread: unreadEntries(lastUnread) });
+          // A newer message may have been hinted while this one was hidden.
+          save(context, { unread: unreadEntries(lastUnread), ...(outcome !== 'answered' && { returnedId: message.id }) });
         });
         return 'none';
       }
-      if (!state?.channel || state.sessionId !== context.session.id || state.key !== sessionKey()) return 'none';
+      if (!isWaitedOn(message) || !state?.channel || state.sessionId !== context.session.id || state.key !== sessionKey()) return 'none';
       try {
         await context.mcp.notification({
           method: CHANNEL_NOTIFICATION,
@@ -186,11 +216,13 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
     },
 
     stop() {
+      clearInterval(reviewTimer);
       stopping.abort();
       forking.clear();
       answered.clear();
       givenBack.clear();
       lastUnread = [];
+      readThrough = 0;
       if (state) removeRunFiles(pid, env, state.key);
       state = null;
     },

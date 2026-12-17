@@ -10,7 +10,7 @@ import { readAsset } from '../runtime.ts';
 import { launchPage, stopCurrentService } from './service.ts';
 import { parse, UsageError } from './client.ts';
 import type { CliIo } from './client.ts';
-import { desktopRequest } from './desktop-api.ts';
+import { closeDesktopTasks, desktopRequest } from './desktop-api.ts';
 import { ActionSchema } from './desktop-protocol.ts';
 import type { Dispatcher } from './desktop-api.ts';
 import type { RequestAction } from './desktop-protocol.ts';
@@ -104,7 +104,7 @@ export async function startDesktop(run: RequestAction, port = 0, options: { firs
     try {
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes > bodyLimit) return reply(413, { error: 'Request too large' });
+        if (bytes > bodyLimit + 6 * 48000) return reply(413, { error: 'Request too large' });
         chunks.push(chunk);
       }
       data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -112,8 +112,9 @@ export async function startDesktop(run: RequestAction, port = 0, options: { firs
       return reply(400, { error: 'Invalid request' });
     }
     const request = RequestSchema.safeParse(data);
+    if (bytes > bodyLimit && request.data?.action.type !== 'runTask') return reply(413, { error: 'Request too large' });
     if (!request.success) return reply(400, { error: 'Invalid action or fields.' });
-    const mutation = !['status', 'overview', 'routing', 'service'].includes(request.data.action.type);
+    const mutation = !['status', 'overview', 'routing', 'tasks', 'decisions', 'service'].includes(request.data.action.type);
     if (mutation && busy) return reply(409, { error: 'Another change is in progress. Please try again.' });
     if (mutation) busy = true;
     try {
@@ -143,6 +144,7 @@ export async function startDesktop(run: RequestAction, port = 0, options: { firs
     /** A fresh one-use link that opens the manager once, within 30 seconds. */
     mint: () => origin + '/#launch=' + mintCode(),
     close: () => new Promise<void>(resolve => {
+      closeDesktopTasks();
       server.close(() => resolve());
       server.closeAllConnections();
     }),

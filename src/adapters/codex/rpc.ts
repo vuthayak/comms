@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { renderPeerMessage } from '../../adapter.ts';
+import { renderPeerMessage, shouldWakeSession } from '../../adapter.ts';
 import type { InboxMessage } from '../../protocol.ts';
 import { VERSION } from '../../version.ts';
 
@@ -189,6 +189,7 @@ export class CodexConnection {
    */
   async enqueue(threadId: string, messages: InboxMessage[], signal?: AbortSignal): Promise<Receipt | null> {
     signal?.throwIfAborted();
+    if (!messages.length || !messages.every(shouldWakeSession)) return null;
     if (!(await this.loaded()).includes(threadId) || !(await this.thread(threadId))) return null;
     const output = messages.map(renderPeerMessage).join('\n\n');
     signal?.throwIfAborted();

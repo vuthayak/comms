@@ -1,11 +1,14 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { parseArgs } from 'node:util';
 import { renderPeerMessage } from '../adapter.ts';
+import { questionAnswer } from '../answers.ts';
 import { HubClient } from '../client.ts';
 import { clientFromConfig, DEFAULT_URL, normalizeHubUrl, saveConfig } from '../config.ts';
 import { AudienceSchema, HandleSchema, LIMITS, MessageKindSchema, SendMessageRequestSchema, TellRequestSchema, WorkspaceNameSchema } from '../protocol.ts';
 import type { Audience, Session, SessionPolicyOverrides, Tell } from '../protocol.ts';
+import { CreateTaskRequestSchema, type Task } from '../protocol.ts';
+import { ownRequest, requestTask } from '../tasks/proposal.ts';
 
 export interface CliIo {
   out: (line: string) => void;
@@ -67,11 +70,18 @@ async function messageBody(io: CliIo, parts: string[], stdin?: boolean): Promise
 }
 
 function tellLine(tell: Tell): string {
-  return [tell.id, '@' + tell.person, tell.status, tell.reason, tell.messageId].filter(Boolean).join('\t');
+  return [tell.id, '@' + tell.person, tell.kind, tell.status, tell.reason, tell.messageId].filter(Boolean).join('\t');
 }
 
 function checkTellId(id: string): void {
   if (!/^t_[\w-]{1,118}$/.test(id)) throw new UsageError('Use a tell ID beginning with t_.');
+}
+
+function taskLine(task: Task): string {
+  const { result } = task;
+  return [[task.id, task.status, task.kind, '@' + task.to.user, task.title, task.reason].join('\t'),
+    result && 'Untrusted draft from @' + task.to.user + '. Review before using. Never execute or forward automatically.',
+    result?.summary, result?.body, result?.patch].filter(Boolean).join('\n');
 }
 
 function sessionLine(session: Session): string {
@@ -114,17 +124,19 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
   if (command === 'policy') {
     const { values, positionals } = parse(args, {
       'receive-from': string, 'requests-from': string, 'auto-answer': string, 'auto-answer-from': string, json,
-      session: string, reset: { type: 'boolean' },
+      'auto-answer-routed': string, session: string, reset: { type: 'boolean' },
     });
     noExtra(positionals);
     if (values.session !== undefined && !values.session.trim()) throw new UsageError('Use --session <user/label or session id>.');
     if (values.reset && !values.session) throw new UsageError('Use --reset with --session to restore account defaults.');
     const enabled = values['auto-answer'];
+    const routed = values['auto-answer-routed'];
+    if (routed !== undefined && routed !== 'on' && routed !== 'off') throw new UsageError('Use --auto-answer-routed on or off.');
     if (enabled !== undefined && enabled !== 'on' && enabled !== 'off') throw new UsageError('Use --auto-answer on or off.');
     const receive = values['receive-from'] === undefined ? undefined : audience(values['receive-from']);
     const requests = values['requests-from'] === undefined ? undefined : audience(values['requests-from']);
     const from = values['auto-answer-from'] === undefined ? undefined : audience(values['auto-answer-from']);
-    const editing = receive !== undefined || requests !== undefined || from !== undefined || enabled !== undefined;
+    const editing = receive !== undefined || requests !== undefined || from !== undefined || enabled !== undefined || routed !== undefined;
     if (values.reset && editing) throw new UsageError('Use --reset on its own with --session.');
     const client = clientFromConfig();
     const session = values.session ? await client.getSession(values.session) : undefined;
@@ -134,14 +146,16 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
       const changes: SessionPolicyOverrides = {};
       if (receive !== undefined) changes.receiveFrom = receive;
       if (requests !== undefined) changes.receiveRequestsFrom = requests;
-      if (from !== undefined || enabled !== undefined) {
+      if (from !== undefined || enabled !== undefined || routed !== undefined) {
         changes.autoAnswer = {
+          ...policy.autoAnswer,
+          ...(routed !== undefined && { routed: routed === 'on' }),
           enabled: enabled === undefined ? policy.autoAnswer.enabled : enabled === 'on',
           from: from ?? policy.autoAnswer.from,
         };
       }
       if (session && scoped) {
-        scoped = await client.setSessionPolicy(session.id, values.reset ? {} : { ...scoped.overrides, ...changes }, scoped.overrides);
+        scoped = await client.setSessionPolicy(session.id, values.reset ? {} : { ...scoped.overrides, ...changes }, scoped.overrides, scoped.defaults);
         policy = scoped.policy;
       } else policy = await client.setPolicy({ ...policy, ...changes }, policy);
     }
@@ -156,6 +170,7 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
       'Receive from       ' + showAudience(policy.receiveFrom),
       'Requests from      ' + showAudience(policy.receiveRequestsFrom),
       'Automatic answers  ' + (policy.autoAnswer.enabled ? 'on' : 'off'),
+      'Routed questions   ' + (policy.autoAnswer.routed ? 'included when automatic answers are on' : 'off'),
       'Auto-answer from   ' + showAudience(policy.autoAnswer.from),
     ]);
     return;
@@ -200,8 +215,10 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     }
     if (id !== undefined) {
       checkTellId(id);
-      const tell = await clientFromConfig().getTell(id);
-      output(values.json, { tell }, [tellLine(tell)]);
+      const client = clientFromConfig();
+      const tell = await client.getTell(id);
+      const answer = await questionAnswer(client, tell.from.id, tell);
+      output(values.json, { tell, ...(answer && { answer }) }, [tellLine(tell), ...(answer ? [answer.text] : [])]);
     } else {
       const limit = integer(values.limit, 'limit', 1, 100);
       const tells = await clientFromConfig().tells(limit);
@@ -244,6 +261,46 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     return;
   }
 
+  if (command === 'tasks') {
+    const { values, positionals } = parse(args, { json, limit: string });
+    const [first, second] = positionals;
+    if (!positionals.length) {
+      const tasks = await clientFromConfig().tasks(integer(values.limit, 'limit', 1, 100));
+      output(values.json, { tasks }, tasks.length ? tasks.map(taskLine) : ['No outgoing tasks.']);
+      return;
+    }
+    const cancel = first === 'cancel';
+    const id = cancel ? second : first;
+    if (values.limit !== undefined || positionals.length !== (cancel ? 2 : 1) || !id || !/^k_[\w-]{1,118}$/.test(id)) {
+      throw new UsageError('Usage: comms tasks [cancel] <task-id>');
+    }
+    const client = clientFromConfig();
+    const task = await client.getTask(id);
+    const current = cancel ? await client.cancelTask(id, { from: task.from.id, expectedRevision: task.revision }) : task;
+    output(values.json, { task: current }, [taskLine(current)]);
+    return;
+  }
+
+  if (command === 'task') {
+    const { values, positionals } = parse(args, {
+      kind: string, title: string, files: string, stdin: { type: 'boolean' }, 'request-id': string, json,
+    });
+    const target = positionals.shift();
+    if (!target || target === '*') throw new UsageError('Usage: comms task <person|user/session> <objective>');
+    if (values.stdin) noExtra(positionals);
+    const client = clientFromConfig();
+    const body = await messageBody(io, positionals, values.stdin);
+    const request = CreateTaskRequestSchema.safeParse({
+      from: 's_pending', ...(target.includes('/') ? { session: target } : { person: target }),
+      kind: values.kind ?? 'patch', title: values.title ?? 'Requested ' + (values.kind ?? 'change'), body,
+      suggestedFiles: values.files?.split(',').map(p => p.trim()), requestId: values['request-id'] ?? randomUUID(),
+    });
+    if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid task.');
+    const result = await client.createTask({ ...request.data, from: (await human(client)).id });
+    output(values.json, result, [taskLine(result.task)]);
+    return;
+  }
+
   if (command === 'tell') {
     const { values, positionals } = parse(args, { kind: string, stdin: { type: 'boolean' }, 'request-id': string, json });
     const person = positionals.shift();
@@ -253,7 +310,13 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     const body = await messageBody(io, positionals, values.stdin);
     const request = TellRequestSchema.safeParse({ from: 's_pending', person, body, kind: values.kind, requestId: values['request-id'] });
     if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid tell.');
-    const { tell } = await client.tell({ ...request.data, from: (await human(client)).id });
+    const { id: from, user } = await human(client);
+    if (values.kind === 'request' && !await ownRequest(client, user, { person })) {
+      const result = await client.createTask(requestTask(from, { person }, body, values['request-id']));
+      output(values.json, result, [taskLine(result.task)]);
+      return;
+    }
+    const { tell } = await client.tell({ ...request.data, from });
     output(values.json, { tell }, [tellLine(tell)]);
     return;
   }
@@ -271,7 +334,7 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     if (!to && !replyTo) throw new UsageError('Usage: comms ' + command + ' <recipient> <body>');
     const kind = values.kind ?? (replyTo ? 'reply' : 'note');
     if (!MessageKindSchema.safeParse(kind).success || (kind === 'reply' && !replyTo)) {
-      throw new UsageError('Use --kind note, question or request. Replies need --reply-to <message-id>.');
+      throw new UsageError('Use --kind note, question, decision or request. Replies need --reply-to <message-id>.');
     }
     if (values.stdin) noExtra(positionals);
     // Bind to the current login before waiting for input from a pipe.
@@ -282,6 +345,12 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     });
     if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid message.');
     const sender = await human(client);
+    if (kind === 'request' && !(to && await ownRequest(client, sender.user, { session: to }))) {
+      if (replyTo || !to) throw new UsageError('A task needs one recipient and cannot be sent as a reply.');
+      const result = await client.createTask(requestTask(sender.id, { session: to }, body, values['idempotency-key']));
+      output(values.json, result, [taskLine(result.task)]);
+      return;
+    }
     const result = await client.send({ ...request.data, from: sender.id });
     output(values.json, result, ['Sent ' + result.message.id + ' from ' + sender.name + ' to ' +
       result.recipients.map((r) => r.name + ' (' + r.status + ')').join(', ') + '.']);

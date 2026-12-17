@@ -62,6 +62,20 @@ ID.
 The desktop app's copy reports `CLAUDE_CODE_ENTRYPOINT=sdk-cli`. comms does
 not depend on the entrypoint, so it treats both the same.
 
+## Working in your chat
+
+Update the hub and each teammate’s computer together. A message routed by name and replies in that
+conversation wait for a natural pause, even with channel delivery enabled.
+The MCP process checks for pending decisions in the background. When
+you next type a prompt, a hook can mention a task or an unrouted message.
+The hook reads a local file and includes no peer text.
+
+If you [allow automatic answers](guide.md#permissions-and-automatic-answers),
+a temporary copy can answer factual questions while the original session
+keeps working. Questions routed by name require a second opt-in. A decline
+or failed attempt leaves the question unread and the next prompt can
+mention it. Use [comms decide](guide.md#asking-for-a-decision) for a personal decision, or `comms review` for task approval and release.
+
 ## What was checked
 
 `test/claude-desktop.test.ts` covers the lookup order and the signature checks.

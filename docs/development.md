@@ -14,13 +14,18 @@ npm ci
 npm run preview
 ```
 
-For real controls, build the CLI and launch it.
+To connect agents from your terminal, build the CLI and run setup.
+If you have an invitation, run `node dist/cli/main.js join --stdin`
+before `init`.
 
 ```sh
 npm run build
-node dist/cli/main.js open
+node dist/cli/main.js init
+node dist/cli/main.js doctor
 ```
 
+Use `node dist/cli/main.js review` to handle task decisions, or
+`node dist/cli/main.js open` for the optional browser controls.
 Use `npm link` if you want a global `comms` command for this checkout.
 Keep the checkout in place while linked or when an agent integration
 references its files. For isolated tests, use a temporary home as the
@@ -31,6 +36,7 @@ An agent installer can still write to that agent’s normal settings.
 
 | Path | What it is |
 | --- | --- |
+| `src/tasks/` | Local approvals, short-lived permissions and isolated draft generation. |
 | `src/protocol.ts` | The hub's HTTP contract, as zod schemas. [Protocol guide](protocol.md) describes it. |
 | `src/hub/` | Hub storage, routes, live event stream, dashboard assets and user commands. |
 | `ui/` | Browser dashboard. The build bundles it into `dist/ui/`. |
@@ -66,7 +72,7 @@ CLI, the dashboard assets and a message exchange with the installed MCP
 server. On success it writes the archive and `SHA256SUMS` to `release/`.
 This command leaves your normal login, hub and agent settings untouched.
 
-Run `npm run package -- ./release/comms-0.2.0.tgz` to repeat the installation
+Run `npm run package -- ./release/comms-0.3.0.tgz` to repeat the installation
 checks on an existing archive. Neither command publishes anything.
 
 ## Integration coverage
@@ -76,6 +82,23 @@ On supported installations, it exercises the real Codex app server with a
 loopback model fixture. The [Claude Code tests](claude-code.md) also offer
 a local integration run with both the terminal and the Mac desktop engine.
 See [Codex](codex.md) for live delivery and automatic-answer testing.
+
+After building, run `COMMS_TEST_REAL_CLAUDE=1 npm test -- test/ambient-native.test.ts`
+to exercise a named question between the installed Codex and Claude Code
+engines. It tries the terminal pair and, on macOS, the bundled desktop
+engines when available. A local model fixture supplies one factual answer
+and one refusal. The test checks the selected conversation, tool isolation,
+quiet reply and absence of a new turn in the original chat. It also checks
+that an explicit decision starts no copy, rejects an agent reply and
+surfaces the owner-confirmed wording to the requesting chat.
+It checks routing and delivery. It cannot measure how well a model recognizes
+sensitive information or decisions in real conversations.
+
+The opt-in `COMMS_TEST_TASK_NATIVE=1 npm test -- test/task-native.test.ts`
+checks installed Claude Code and Codex draft runners against local model
+fixtures in temporary homes. It checks which tools and instructions the
+clients send and verifies that personal configuration stays out of the
+draft prompt. It does not measure answer quality.
 
 - **Live, with real agents on one computer** (Claude Code 2.1.346, Codex
   CLI 0.177.4). A Claude Code session asked a Codex session a question through the hub. The
