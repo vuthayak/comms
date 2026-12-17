@@ -12,11 +12,15 @@ const agent = z.enum(AGENTS);
 const toggle = z.boolean();
 const sessionId = z.string().max(120).regex(/^s_[\w-]+$/);
 const tellId = z.string().max(120).regex(/^t_[\w-]+$/);
+const reviewedDecision = {
+  id: z.string().regex(/^m_[\w-]{1,118}$/),
+  proof: z.string().regex(/^[a-f0-9]{64}$/),
+};
 export const ActionSchema = z.discriminatedUnion('type', [
   ...TaskActionSchema.options,
   z.strictObject({ type: z.literal('decisions') }),
-  AnswerDecisionRequestSchema.extend({ type: z.literal('answerDecision'), id: z.string().regex(/^m_[\w-]{1,118}$/),
-    proof: z.string().regex(/^[a-f0-9]{64}$/) }),
+  AnswerDecisionRequestSchema.extend({ type: z.literal('answerDecision'), ...reviewedDecision }),
+  z.strictObject({ type: z.literal('declineDecision'), ...reviewedDecision }),
   z.strictObject({ type: z.literal('status') }),
   z.strictObject({ type: z.literal('overview') }),
   z.strictObject({ type: z.literal('service') }),
@@ -26,7 +30,8 @@ export const ActionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('fallback'), session: sessionId.nullable(), expectedId: sessionId.nullable() }),
   z.strictObject({ type: z.literal('assign'), id: tellId, session: sessionId }),
   z.strictObject({ type: z.literal('dismiss'), id: tellId }),
-  TellRequestSchema.omit({ from: true }).extend({ type: z.literal('tell') }),
+  TellRequestSchema.omit({ from: true }).extend({ type: z.literal('tell') })
+    .refine(v => v.decisionTtlSeconds === undefined || v.kind === 'decision', 'Only a decision accepts decisionTtlSeconds.'),
   z.strictObject({ type: z.literal('create'), workspace: WorkspaceNameSchema, user: HandleSchema, network: toggle, shareWork: toggle }),
   z.strictObject({ type: z.literal('join'), link: z.string().max(2048), user: HandleSchema, workspace: WorkspaceNameSchema.optional() }),
   z.strictObject({ type: z.literal('switch'), workspace: WorkspaceNameSchema }),

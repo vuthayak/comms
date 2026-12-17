@@ -17,7 +17,7 @@ import type { ClientConfig } from '../config.ts';
 import { HandleSchema, INVITE_MAX_SECONDS, InviteCodeSchema, PROTOCOL_VERSION, WorkspaceNameSchema } from '../protocol.ts';
 import type { HubSettings, User } from '../protocol.ts';
 import { VERSION } from '../version.ts';
-import { parse, printable, UsageError } from './client.ts';
+import { duration, parse, printable, UsageError } from './client.ts';
 import type { CliIo } from './client.ts';
 import { integrations } from './integrations.ts';
 import type { Integration } from './integrations.ts';
@@ -57,17 +57,6 @@ function onOff(raw: string | undefined, flag: string): boolean | undefined {
   if (raw === undefined) return undefined;
   if (raw !== 'on' && raw !== 'off') throw new UsageError(flag + ' takes on or off.');
   return raw === 'on';
-}
-
-/** 30m, 24h, 7d or plain seconds. */
-function duration(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined;
-  const match = /^(\d+)([smhd]?)$/.exec(raw.trim());
-  const seconds = match ? Number(match[1]) * ({ '': 1, s: 1, m: 60, h: 3600, d: 86400 } as const)[match[2] as '' | 's' | 'm' | 'h' | 'd'] : NaN;
-  if (!Number.isInteger(seconds) || seconds < 60 || seconds > INVITE_MAX_SECONDS) {
-    throw new UsageError('--expires takes a duration from 1m to 30d, such as 30m, 24h or 7d.');
-  }
-  return seconds;
 }
 
 function envOverride(io: CliIo): void {
@@ -233,7 +222,7 @@ async function invite(args: string[], io: CliIo): Promise<void> {
   if (positionals.length) throw new UsageError('Usage: comms invite [--name <handle>] [--expires 7d] | list | revoke <id>');
   const created = await client.invite({
     ...(values.name !== undefined && { name: handle(values.name, '--name') }),
-    ...(values.expires !== undefined && { expiresInSeconds: duration(values.expires) }),
+    ...(values.expires !== undefined && { expiresInSeconds: duration(values.expires, INVITE_MAX_SECONDS) }),
   });
   emit(io, values.json, created, [
     'Invite ' + created.invite.id + (created.invite.name ? ' for ' + created.invite.name : '') + ', single use, expires ' + created.invite.expiresAt + '.',

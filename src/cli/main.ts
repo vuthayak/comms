@@ -49,7 +49,8 @@ Workspaces (one per hub; the active one is what new agent sessions use):
   comms tell <person> <body> [--kind note|question|decision|request] [--request-id <key>]
                                             Name or @handle, one session or a private queue
   comms tells [<tell-id> | --limit <n>]     See delivery status and a question or decision reply
-  comms decide [<message-id>]               Personally answer a decision in your terminal
+  comms decide [<message-id>]               Personally answer or decline in your terminal
+  For tell and send, --kind decision accepts --expires 30m, 24h or 7d (1m–30d, default 7d).
   comms pending [assign <tell-id> <session> | dismiss <tell-id>]
   comms routing [--default <session> | --clear]
   comms review [<task-id>]                  Review a proposal or a draft in your terminal

@@ -2,6 +2,7 @@
 import type { DesktopState, RequestAction, Result } from '../src/cli/desktop-protocol.ts';
 import { chooseRoute, resolvePerson } from '../src/hub/route.ts';
 import { assignmentOptions, type RoutingData } from '../src/routing-controls.ts';
+import { ROUTING_LIMITS } from '../src/routing-limits.ts';
 import type { Session, Tell, TellKind, Task, OwnerTask } from '../src/protocol.ts';
 import type { TaskBoard } from '../src/tasks/controls.ts';
 import { showDesktop } from './desktop.ts';
@@ -56,6 +57,14 @@ function routing(state: DesktopState) {
     });
   }
   const data = routes.get(state)!;
+  data.sent = data.sent.map(t => {
+    if (!t.decisionExpiresAt) return t;
+    const deadline = Date.parse(t.decisionExpiresAt);
+    if (t.status === 'queued' && t.queueExpiresAt && Date.parse(t.queueExpiresAt) <= Date.now()) {
+      return { ...t, status: 'expired', reason: 'No session received it before it expired.' };
+    }
+    return t.decisionStatus === 'pending' && deadline <= Date.now() ? { ...t, decisionStatus: 'expired' } : t;
+  });
   data.pending = assignmentOptions(data.pending, data.sessions, { policy: state.policy!, overrides: state.overrides });
   return data;
 }
@@ -101,7 +110,7 @@ function board() {
   return data;
 }
 
-function simulateTell(person: string, body: string, kind: TellKind = 'note', source?: Session): Tell {
+function simulateTell(person: string, body: string, kind: TellKind = 'note', source?: Session, ttl = 604800): Tell {
   const data = routing(current);
   const names = new Set([current.user, ...current.sessions.map(s => s.user)]);
   const account = resolvePerson(person, [...names].map(name => ({ name, createdAt: now(), displayName: null })));
@@ -121,6 +130,11 @@ function simulateTell(person: string, body: string, kind: TellKind = 'note', sou
   const tell: Tell = { id, from, kind, person: account.name, createdAt: now(), updatedAt: now(),
     status: session ? 'delivered' : 'queued', to: session && { id: session.id, name: session.name },
     messageId: session ? 'm_' + id : null, reason: session ? 'sent to ' + session.name + ': ' + reason : 'Waiting for a session' };
+  if (kind === 'decision') {
+    tell.decisionExpiresAt = new Date(Date.parse(tell.createdAt) + ttl * 1000).toISOString();
+    if (session) tell.decisionStatus = 'pending';
+    else tell.queueExpiresAt = new Date(Date.parse(tell.createdAt) + Math.min(ttl, ROUTING_LIMITS.queuedDays * 86400) * 1000).toISOString();
+  }
   data.sent.unshift(tell);
   return tell;
 }
@@ -147,18 +161,22 @@ function service() {
 }
 const codes = new Map<string, { name: string; id: string }>();
 const pendingChoice = new Set([current]);
+const choiceCreated = now();
+const choiceDeadline = Date.now() + 86_400_000;
 const simulate: RequestAction = async action => {
   const result: Result = { state: current };
   switch (action.type) {
     case 'decisions': return { decisions: {
-      enabled: true, keyReplaced: false, items: pendingChoice.has(current) ? [{ proof: 'sample', message: {
-        id: 'm_sample', seq: 1, thread: 'm_sample', replyTo: null, kind: 'decision', auto: false, routed: true, createdAt: now(),
+      enabled: true, keyReplaced: false, items: pendingChoice.has(current) && Date.now() < choiceDeadline ? [{ proof: 'sample', message: {
+        id: 'm_sample', seq: 1, thread: 'm_sample', replyTo: null, kind: 'decision', auto: false, routed: true, createdAt: choiceCreated,
+        decisionExpiresAt: new Date(choiceDeadline).toISOString(), decisionStatus: 'pending',
         from: { id: 's_5', name: 'adam/accounts', user: 'adam', agent: 'claude-code' }, to: '@vishvah/api',
         body: 'Should we switch to cursor pagination before launch or keep offset for this release?',
       } }] : [],
     } };
-    case 'answerDecision':
-      if (action.id !== 'm_sample' || !pendingChoice.delete(current)) throw new Error('Already answered.');
+    case 'declineDecision': case 'answerDecision':
+      if (Date.now() >= choiceDeadline) throw new Error('This decision expired.');
+      if (action.id !== 'm_sample' || !pendingChoice.delete(current)) throw new Error('Already resolved.');
       return { changed: true };
     case 'tasks': return action.localOnly ? { grants: board().grants } : { tasks: board() };
     case 'propose': {
@@ -222,7 +240,7 @@ const simulate: RequestAction = async action => {
       if (target) data.pending = data.pending.filter(item => !item.eligible.includes(target.id));
       return { changed: true };
     }
-    case 'tell': return { tell: simulateTell(action.person, action.body, action.kind) };
+    case 'tell': return { tell: simulateTell(action.person, action.body, action.kind, undefined, action.decisionTtlSeconds) };
     case 'create': current = make(action.workspace, action.user, true, action.network, action.shareWork); break;
     case 'join': {
       const demo = action.link === 'https://lattice.example/#join=sample';

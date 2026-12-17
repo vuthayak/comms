@@ -48,7 +48,7 @@ import {
   RenewTaskRequestSchema,
   CompleteTaskRequestSchema,
   FailTaskRequestSchema,
-  AnswerDecisionRequestSchema,
+  AnswerDecisionRequestSchema, DeclineDecisionRequestSchema, DECISION_DECLINE_TEXT, DECISION_TTL,
   hasHiddenText,
 } from '../protocol.ts';
 import type {
@@ -100,7 +100,7 @@ import type {
   OwnerKeyResponse,
   FailTaskRequest,
   AttentionResponse,
-  ListDecisionsResponse, DecisionResponse,
+  ListDecisionsResponse, DecisionResponse, DecisionStatus
 } from '../protocol.ts';
 import { Bus } from './bus.ts';
 import { dashboardAssets } from './dashboard.ts';
@@ -348,7 +348,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
   }
 
   app.get('/v1/health', (c) =>
-    c.json<HealthResponse>({ ok: true, name: 'comms-hub', version, protocol: PROTOCOL_VERSION, features: { shareWork } }),
+    c.json<HealthResponse>({ ok: true, name: 'comms-hub', version, protocol: PROTOCOL_VERSION, features: { shareWork, decisionExpiry: true } }),
   );
 
   // -- invites and joining -----------------------------------------------------
@@ -837,6 +837,10 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
       throw new HubError('forbidden', 'only the person can answer a decision, with comms decide or in the comms app');
     }
     const kind = req.kind ?? (replyTo ? 'reply' : 'note');
+    if (req.decisionTtlSeconds !== undefined && kind !== 'decision') {
+      throw new HubError('invalid_request', 'decisionTtlSeconds is for decisions only');
+    }
+    const ttl = kind === 'decision' ? req.decisionTtlSeconds ?? DECISION_TTL.default : null;
     // A retry returns what was sent the first time; this comes after the decision check,
     // so a reused key cannot make a reply to a decision look like it went through.
     if (req.idempotencyKey) {
@@ -844,7 +848,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
       if (earlier) {
         // Where a decision is involved, only the very same one is a retry: never another message under its key.
         if ((kind === 'decision' || earlier.kind === 'decision')
-          && (earlier.kind !== kind || earlier.body !== req.body || earlier.to !== req.to || earlier.replyTo !== (req.replyTo ?? null))) {
+          && (earlier.kind !== kind || earlier.body !== req.body || earlier.to !== req.to || earlier.replyTo !== (req.replyTo ?? null)
+            || (ttl !== null && (store.decisionTtl(earlier.id) ?? DECISION_TTL.default) !== ttl))) {
           throw new HubError('conflict', 'that idempotencyKey was already used for a different message');
         }
         const recipients = store
@@ -910,6 +915,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
       auto: req.auto === true,
       autoAnswer,
       ...(quiet ? { background: autoAnswer } : { quiet: false as const }),
+      ...(ttl !== null ? { decisionTtl: ttl, decisionExpiresAt: new Date(Date.parse(store.timestamp()) + ttl * 1000).toISOString() } : {}),
     });
     for (const r of recipients) {
       const item: InboxMessage = {
@@ -937,6 +943,10 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
    */
   const NOT_ROUTABLE = new Set(['human', HUB_SENDER.agent, 'claude-desktop']);
 
+  /** Where a delivered decision tell stands, without reading its text: the message keeps the tell's deadline. */
+  const tellDecisionStatus = (t: TellRow, messageId: string): DecisionStatus =>
+    store.decisionOutcome(messageId) ?? (t.decisionExpiresAt && t.decisionExpiresAt <= store.timestamp() ? 'expired' : 'pending');
+
   const tellView = (t: TellRow): Tell => ({
     id: t.id,
     from: { id: t.fromSession, name: t.fromName, user: t.fromUser },
@@ -948,6 +958,9 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     messageId: t.messageId,
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    ...(t.decisionExpiresAt ? { decisionExpiresAt: t.decisionExpiresAt } : {}),
+    ...(t.kind === 'decision' && t.status === 'queued' ? { queueExpiresAt: t.expiresAt } : {}),
+    ...(t.kind === 'decision' && t.status === 'delivered' && t.messageId ? { decisionStatus: tellDecisionStatus(t, t.messageId) } : {}),
   });
 
   const pendingView = (t: TellRow): PendingItem => ({
@@ -1157,7 +1170,14 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     if (sender.closedAt) throw new HubError('conflict', 'the sending session is closed; register it again first');
     const kind = req.kind ?? 'note';
     if (kind === 'decision') checkDecisionText(req.body);
-    const payloadHash = createHash('sha256').update(JSON.stringify([req.person, kind, req.body])).digest('hex');
+    if (req.decisionTtlSeconds !== undefined && kind !== 'decision') {
+      throw new HubError('invalid_request', 'decisionTtlSeconds is for decisions only');
+    }
+    const ttl = kind === 'decision' ? req.decisionTtlSeconds ?? DECISION_TTL.default : null;
+    // The time given is part of what a retry must repeat; the default is left out, so retries from before deadlines still match.
+    const payloadHash = createHash('sha256')
+      .update(JSON.stringify(ttl !== null && ttl !== DECISION_TTL.default ? [req.person, kind, req.body, ttl] : [req.person, kind, req.body]))
+      .digest('hex');
 
     if (req.requestId) {
       store.expireTells();
@@ -1185,10 +1205,15 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     store.expireTells();
 
     const { row, reason } = pickSession(toUser, sender, kind, req.body, false);
+    // A decision's deadline runs from now, while it waits too; waiting never outlasts the usual limit.
+    const queueEnd = now().getTime() + ROUTING_LIMITS.queuedDays * 86_400_000;
+    // On the store's clock, the one deadlines are compared against.
+    const deadline = ttl !== null ? Date.parse(store.timestamp()) + ttl * 1000 : null;
     const newTell: NewTell = {
       from: sender, toUser, kind, body: req.body, requestId: req.requestId ?? null, payloadHash,
       reason: waitingReason(toUser), ownerReason: reason,
-      expiresAt: new Date(now().getTime() + ROUTING_LIMITS.queuedDays * 86_400_000).toISOString(),
+      expiresAt: new Date(deadline !== null ? Math.min(queueEnd, deadline) : queueEnd).toISOString(),
+      decisionExpiresAt: deadline !== null ? new Date(deadline).toISOString() : null,
     };
     if (row) {
       const done = store.deliverTell(newTell, row, sentReason(row, reason), routedMessage(sender, row, kind, req.body));
@@ -1408,6 +1433,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
             if (!open) break;
             if (!stillValid(c)) return;
             sent = m.seq;
+            // A decision may have ended since it was read or queued: send only one still waiting.
+            if (m.kind === 'decision' && store.getMessage(m.id)?.decisionStatus !== 'pending') continue;
             await stream.writeSSE({ event: EVENT_MESSAGE, id: String(m.seq), data: JSON.stringify(m) });
           }
           if (!open || page.length < LIMITS.inboxPage) break;
@@ -1420,6 +1447,8 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
             if (m.seq <= sent) continue;
             if (!stillValid(c)) return;
             sent = m.seq;
+            // A decision may have ended since it was read or queued: send only one still waiting.
+            if (m.kind === 'decision' && store.getMessage(m.id)?.decisionStatus !== 'pending') continue;
             await stream.writeSSE({ event: EVENT_MESSAGE, id: String(m.seq), data: JSON.stringify(m) });
           }
           if (!open) break;
@@ -1912,38 +1941,55 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     const decision = store.getMessage(c.req.param('id'));
     const reached = decision?.kind === 'decision' ? store.recipientsOf(decision.seq) : [];
     // The same answer for "none", "not yours", "answered" and "can no longer be answered".
-    if (!decision || reached.length !== 1 || store.decisionAnswered(decision.id) || !decisionListed(owner, decision, reached[0]!)) {
+    if (!decision || reached.length !== 1 || decision.decisionStatus !== 'pending' || !decisionListed(owner, decision, reached[0]!)) {
       throw new HubError('not_found', 'no such decision waiting for you');
     }
     return c.json<DecisionResponse>({ decision });
   });
 
-  app.post('/v1/owner/decisions/:id/answer', async (c) => {
-    const { body: text } = await body(c, AnswerDecisionRequestSchema);
+  /**
+   * Settles a decision for its person, once: their answer, or the fixed decline.
+   * One transaction, so of two at once one wins, and none gets in after the deadline.
+   */
+  const settleDecision = (c: Context<Env>, id: string, outcome: { answer: string } | { decline: true }) => {
     const owner = c.get('user').name;
-    const id = c.req.param('id');
-    // One transaction: of two answers at once, one wins and the other finds it answered.
     const { message, sender } = store.transaction(() => {
+      // Again under the lock: a key cleared or replaced while this waited no longer settles anything.
+      if (!stillValid(c)) throw new HubError('unauthorized', 'unknown or revoked token');
       const decision = store.getMessage(id);
       const reached = decision?.kind === 'decision' ? store.recipientsOf(decision.seq) : [];
       const target = reached.length === 1 ? store.getSession(reached[0]!) : null;
       // The same answer for "none" and "not yours".
       if (!decision || !target || target.user !== owner) throw new HubError('not_found', 'no such decision');
-      if (store.decisionAnswered(decision.id)) throw new HubError('conflict', 'this decision is already answered');
+      // Read inside the transaction: the status is as of now.
+      if (decision.decisionStatus === 'answered') throw new HubError('conflict', 'this decision is already answered');
+      if (decision.decisionStatus === 'declined') throw new HubError('conflict', 'this decision is already declined');
+      if (decision.decisionStatus === 'expired') throw new HubError('conflict', 'this decision has expired');
       const asker = decisionOpen(decision, target);
       if (!asker) throw new HubError('forbidden', 'the one who asked can no longer be answered: they lost access, or you no longer take messages from them');
       // From the session it reached, even closed, to the one that asked only.
       const sent = store.addMessage({
-        from: target, to: asker.name, kind: 'reply', body: text, replyTo: decision, recipients: [asker],
-        idempotencyKey: 'decision:' + decision.id, decisionAnswer: true,
+        from: target, to: asker.name, kind: 'reply', replyTo: decision, recipients: [asker], idempotencyKey: 'decision:' + decision.id,
+        ...('answer' in outcome
+          ? { body: outcome.answer, decisionAnswer: true as const }
+          : { body: DECISION_DECLINE_TEXT, decisionDeclined: true as const }),
       });
       store.ack(target.id, { ids: [decision.id] });
       return { message: sent, sender: asker };
     });
     bus.publish(sender.id, { ...message, readAt: null, autoAnswer: false });
-    return c.json<SendMessageResponse>({
-      message, recipients: [{ id: sender.id, name: sender.name, user: sender.user, status: statusOf(sender) }],
-    });
+    return { message, recipients: [{ id: sender.id, name: sender.name, user: sender.user, status: statusOf(sender) }] };
+  };
+
+  app.post('/v1/owner/decisions/:id/answer', async (c) => {
+    const { body: text } = await body(c, AnswerDecisionRequestSchema);
+    return c.json<SendMessageResponse>(settleDecision(c, c.req.param('id'), { answer: text }));
+  });
+
+  /** Turned down, with no text of the person's: the asker gets the hub's fixed reply. */
+  app.post('/v1/owner/decisions/:id/decline', async (c) => {
+    await body(c, DeclineDecisionRequestSchema);
+    return c.json<SendMessageResponse>(settleDecision(c, c.req.param('id'), { decline: true }));
   });
 
   app.post('/v1/owner/key/rotate', (c) => c.json<OwnerKeyResponse>({ ownerKey: store.rotateOwnerKey(c.get('user').name) }));
@@ -1974,7 +2020,9 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
       memo(`${r.id} ${sender.user} ${kind}`, () => mayReceive(r, sender, kind, null));
     const accepts = (sender: SessionRow, kind: TellKind) =>
       memo(`account ${sender.user} ${kind}`, () => accountAccepts(own.user, sender, kind));
-    const { unread, quiet, last, mail, returned } = store.unreadSummary(own.id, IN_FLIGHT_MS);
+    // One time for every count here, so a decision passing its deadline leaves all of them together.
+    const asOf = store.timestamp();
+    const { unread, quiet, last, mail, returned } = store.unreadSummary(own.id, IN_FLIGHT_MS, asOf);
     const user = own.user;
     const live = store.listSessions({ user }).filter((r) =>
       !r.closedAt && statusOf(r) === 'online' && !NOT_ROUTABLE.has(r.agent));
@@ -2013,7 +2061,7 @@ export function createApp(options: AppOptions): { app: Hono<Env>; bus: Bus; stop
     // into the digest so a long history doesn't build an array per probe.
     const decisionHash = createHash('sha256');
     let decisions = 0;
-    for (const d of store.readPendingDecisions(own.id)) {
+    for (const d of store.readPendingDecisions(own.id, asOf)) {
       const sender = senderOf(d.fromSession);
       if (!sender || !accepts(sender, 'decision') || !takes(own, sender, 'decision')) continue;
       decisionHash.update(d.id).update('\n');

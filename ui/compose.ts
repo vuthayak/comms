@@ -16,7 +16,7 @@ interface ComposeOptions {
     targets: Session[];
     session?: Session;
     reply?: Message;
-    send: (request: { body: string; idempotencyKey: string; kind: TellKind | 'reply'; to?: string; replyTo?: string }) => Promise<void>;
+    send: (request: { body: string; idempotencyKey: string; kind: TellKind | 'reply'; to?: string; replyTo?: string; decisionTtlSeconds?: number }) => Promise<void>;
   };
 }
 
@@ -30,6 +30,11 @@ export function compose(options: ComposeOptions) {
   const person = input('Name or @handle', '', 80);
   const who = field('Person', person);
   const kind = select('Message type', [['note', 'Note'], ['question', 'Question'], ['decision', 'Decision'], ['request', 'Task request']], options.startTask ? 'request' : 'note');
+  const ttl = select('Expires after', [
+    ['900', '15 minutes'], ['3600', '1 hour'], ['86400', '24 hours'], ['259200', '3 days'],
+    ['604800', '7 days'], ['2592000', '30 days'],
+  ], '604800');
+  const deadline = field('Expires after', dropdown(ttl), 'Time starts when you send the request.');
   const work = select('Task type', [['patch', 'Propose code changes'], ['review', 'Review code'], ['tests', 'Draft tests']]);
   const title = input('What should change?', '', 120);
   const taskFields = el('div', 'task-fields', field('Task type', dropdown(work)), field('Task title', title));
@@ -48,6 +53,7 @@ export function compose(options: ComposeOptions) {
       if (option.disabled && option.selected) to.value = 'person';
     });
     const routed = !reply && to.value === 'person';
+    deadline.hidden = !decision;
     taskFields.hidden = !task;
     title.required = task;
     body.placeholder = task ? 'Describe the objective, context and expected outcome…' : decision ? 'What choice do you need this person to make?' : 'Write a message…';
@@ -57,17 +63,18 @@ export function compose(options: ComposeOptions) {
     person.required = routed;
     const target = targets.find(s => s.id === (reply ? reply.from.id : to.value));
     notice.textContent = task ? 'The recipient controls what runs. You’ll see the draft only when they share it.'
-      : decision ? 'Only the person can respond. Their agent can explain the options and must wait for their decision.'
+      : decision ? 'Only the person can answer or decline. Expired requests close without an answer.' +
+        (routed && Number(ttl.value) > 604800 ? ' If no session receives it within 7 days, the request expires early.' : '')
       : routed ? 'Comms picks one session using the message and current work. If there’s no clear match, the message waits privately for up to 7 days.'
       : target?.status === 'offline' ? 'This session is offline. The hub will hold your message.'
       : !reply && kind.value === 'note' ? 'Notes wait for the next inbox check.'
       : 'A direct ' + (reply ? 'reply' : kind.value) + ' may wake an idle agent.';
   }
-  to.onchange = kind.onchange = explain;
+  to.onchange = kind.onchange = ttl.onchange = explain;
   const content: HTMLElement[] = reply ? [
     el('p', 'description', 'Replying to ' + reply.from.name),
     el('blockquote', '', reply.body),
-  ] : [...(targets.length ? [field('To', dropdown(to))] : []), who, field('Message type', dropdown(kind)), taskFields];
+  ] : [...(targets.length ? [field('To', dropdown(to))] : []), who, field('Message type', dropdown(kind)), deadline, taskFields];
   content.push(field('Message', body), notice);
   let key = randomKey();
   const form = panel(reply ? 'Reply' : options.startTask ? 'New task' : 'New message', content, {
@@ -79,13 +86,14 @@ export function compose(options: ComposeOptions) {
         return options.task({ ...(to.value === 'person' ? { person: person.value } : { session: to.value }),
           kind: work.value as TaskKind, title: title.value.trim(), body: text, requestId: key });
       }
+      const timing = !reply && kind.value === 'decision' ? { decisionTtlSeconds: Number(ttl.value) } : {};
       if (!reply && to.value === 'person') {
         if (!person.value.trim()) throw new Error('Enter a name or @handle.');
-        return options.tell({ person: person.value, body: text, kind: kind.value as TellKind, requestId: key });
+        return options.tell({ person: person.value, body: text, kind: kind.value as TellKind, requestId: key, ...timing });
       }
       if (!direct) throw new Error('Choose a person.');
       return direct.send({
-        body: text, idempotencyKey: key, kind: reply ? 'reply' : kind.value as TellKind,
+        body: text, idempotencyKey: key, kind: reply ? 'reply' : kind.value as TellKind, ...timing,
         to: reply ? undefined : to.value, replyTo: reply?.id,
       });
     } },

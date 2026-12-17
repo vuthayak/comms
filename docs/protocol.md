@@ -58,7 +58,8 @@ No file contents are ever sent. The MCP server reads this from git and keeps it
 current on its own, at most once a minute.
 
 The hub takes part only when started with `--share-work`. `GET /v1/health` then
-answers `features: { shareWork: true }`. Without the flag the hub ignores `work`
+answers `features: { shareWork: true }`. (`features` also carries
+`decisionExpiry`: see [Decisions](#decisions).) Without the flag the hub ignores `work`
 in updates, shows `work: null` for every session, and erases what it had stored.
 A person can keep their own sessions out with `COMMS_SHARE_WORK=0` or
 `"shareWork": false` in their config file.
@@ -91,7 +92,7 @@ seconds after the hub last heard from it. Otherwise it is offline.
 - `idempotencyKey`: optional. A second send from the same session with the
   same key returns the first message instead of creating another. Where
   either is a decision, the second must match the first (kind, body, `to`,
-  `replyTo`), or it answers `conflict`. Keys
+  `replyTo` and deadline), or it answers `conflict`. Keys
   starting with `auto:`, `tell:`, `task:` or `decision:` are reserved.
 - `auto`: optional. Marks an automatic answer from a read-only copy of the
   session (see [Automatic answers](#automatic-answers)). Every stored message
@@ -160,8 +161,8 @@ the inbox. The call does not mark the session alive.
   put off, that this session is the one to mention.
 - `pending`: tells waiting for the person to choose a session, that this
   session is the one to mention.
-- `decisions`: [decisions](#decisions) this session has read whose person has
-  not answered yet, from senders the person still accepts. Unread ones are
+- `decisions`: pending [decisions](#decisions) this session has read (not
+  answered, declined or expired), from senders the person still accepts. Unread ones are
   in `unread` already.
 - `version`: changes when any of these change, and not with time or
   heartbeats. Compare it to avoid repeating a reminder.
@@ -361,7 +362,8 @@ event stream, send, tell or acknowledgement. One that changes none of this
 does not retry. A session that registers again after being closed or offline
 starts without its old work context, until it reports it again. A retry needs a real
 match or the default: the first unrelated session to come online never
-inherits the queue. A queued tell expires after 7 days. The hub checks for
+inherits the queue. A queued tell expires after 7 days or at its decision
+deadline, whichever comes first. The hub checks for
 expired tells whenever tells or the queue are read or retried, at start, and
 every hour. Each person can have
 at most 100 waiting, and at most 5 from any one other person. Every tell
@@ -555,8 +557,9 @@ cannot be assigned.
 A decision asks a person to choose. Their agent can explain the tradeoffs.
 The hub accepts one answer with the recipient’s [owner key](#the-owner-key)
 through the local app, `comms decide` or the [Mac prompt](guide.md#asking-for-a-decision).
-After delivery a decision stays pending until answered. Reading it,
-cancelling a prompt or closing a session does not resolve it.
+After delivery a decision stays pending until the person answers or declines
+it, or its deadline passes. Reading it, cancelling a prompt or closing a
+session does not resolve it.
 
 `decisionAnswer: true` means the answer came through the owner key, with the
 same limits as for tasks: an agent with a shell running as the person can
@@ -578,6 +581,40 @@ ordinary `receiveFrom` (`receiveRequestsFrom` does not apply).
   `forbidden`.
 - It is quiet: it never wakes a session, counts in `quiet`, and is never
   marked for an automatic or background answer.
+- `decisionTtlSeconds` (60 to 2,592,000, default 604,800, which is 7 days)
+  sets how long the person has, counted from the send. On a tell the time
+  spent waiting for a session counts too: a queued decision expires as a
+  tell at its deadline, or at the usual 7-day queue limit if that comes
+  first, and when it is delivered its message keeps the same deadline.
+  Given with any other kind it answers `invalid_request`.
+- A retry with the same `idempotencyKey` (on `/v1/tell`, the same
+  `requestId`) must give the same time, or it answers `conflict`. Leaving
+  it out is the same as giving the default.
+
+Hubs that keep deadlines say so in `GET /v1/health`, as
+`features.decisionExpiry: true`. An older hub drops `decisionTtlSeconds` from
+`/v1/messages` without a word, and the decision would never expire, so
+`HubClient.send` checks for the feature first and refuses to send a deadline
+to a hub without it. An older `/v1/tell` refuses the unknown field itself.
+
+### Where a decision stands
+
+The hub reports `decisionStatus` as `pending`, `answered`, `declined` or
+`expired` at read time. Decisions delivered before the upgrade have no
+deadline. Previously queued decisions keep their original seven-day limit
+from submission, including after delivery.
+
+A decision tell reports its `decisionExpiresAt` timestamp and, once delivered,
+the message's `decisionStatus`. While queued, `queueExpiresAt` gives the
+earlier of the deadline and the queue limit. The tell's `status` always
+describes delivery. For example, a delivered decision can expire unanswered.
+
+A pending decision whose deadline has passed is expired. It leaves the
+receiving session's inbox, read or not, and with it the unread and quiet
+counts, `mailSeq`, the stream, `attention.decisions` and the person's list
+and lookup. Threads, the sender's view and the audit log keep it, marked
+`expired`. Nobody is sent a message when it expires: the sender sees it in
+the status.
 
 Nothing sent to `/v1/messages` may reply to a decision, of any kind, flags
 or sender, including automatic answers: that answers `forbidden`. This is
@@ -588,18 +625,22 @@ a reply look sent.
 
 | Call | |
 | --- | --- |
-| `GET /v1/owner/decisions?limit=` | `{ decisions: Message[] }`, oldest first, up to `limit` (default and most 200). Every decision that reached one of your sessions and that you have not answered, read or not, closed sessions included. One from a sender who lost access, or whom your account or that session no longer accepts, is left out and does not count toward `limit`. |
-| `GET /v1/owner/decisions/:id` | `{ decision: Message }`: one decision the list would show, under the same rules, wherever it falls in the list. Anything else (missing, not yours, answered, or from a sender no longer accepted) answers `not_found`. Check it again just before sending an answer. |
+| `GET /v1/owner/decisions?limit=` | `{ decisions: Message[] }`, oldest first, up to `limit` (default and most 200). Every pending decision that reached one of your sessions, read or not, closed sessions included. One from a sender who lost access, or whom your account or that session no longer accepts, is left out and does not count toward `limit`. |
+| `GET /v1/owner/decisions/:id` | `{ decision: Message }`: one decision the list would show, under the same rules, wherever it falls in the list. Anything else (missing, not yours, answered, declined, expired, or from a sender no longer accepted) answers `not_found`. Check it again just before sending an answer. |
 | `POST /v1/owner/decisions/:id/answer` | `{ body }`, with the same text rules as asking, up to 16,000 characters. Answers `SendMessageResponse`. |
+| `POST /v1/owner/decisions/:id/decline` | `{}`: no text. The hub replies for the person with the fixed `Declined. No decision was made.` (`DECISION_DECLINE_TEXT`). Answers `SendMessageResponse`. |
 
 The answer is sent from the session the decision reached, even if it is
 closed, to the session that asked and no one else. It is a `reply` with
 `replyTo` set to the decision, in the same thread, with `passive: true`,
-`auto: false` and `decisionAnswer: true`. Only the hub sets
-`decisionAnswer`. The decision is marked read for the session it reached.
+`auto: false` and `decisionAnswer: true`. A decline goes the same way, with
+`decisionDeclined: true` instead and never `decisionAnswer`. Only the hub
+sets either. The decision is marked read for the session it reached.
 
-- A decision answered already answers `conflict`. Of two answers at once,
-  one wins. The hub keeps at most one answer per decision.
+- Each decision ends once: answered, declined or expired. Answering or
+  declining one that has ended answers `conflict`, and of two at once, one
+  wins. The deadline is checked in the same transaction, so nothing gets in
+  after it.
 - An id that is not a decision, or not one that reached your sessions,
   answers `not_found`, the same as one that does not exist.
 - A sender who lost access, or whom your account or that session no longer

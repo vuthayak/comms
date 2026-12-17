@@ -134,12 +134,16 @@ export function claudeAdapter(options: ClaudeAdapterOptions = {}): AgentAdapter 
         probing = true;
         try {
           const signal = AbortSignal.any([lifetime, AbortSignal.timeout(5000)]);
-          // An answer in the terminal can mark a decision read without an
-          // event on this stream. Only retire messages known before the
-          // check, so a new arrival during the request is never hidden.
+          // Decisions can expire or be handled in the terminal without a
+          // stream event. Keep everything that arrived during this check.
+          const known = lastUnread.length;
           const newest = lastUnread.at(-1)?.seq ?? 0;
           const info = await context.client.attention(context.session.id, signal);
           if (signal.aborted) return;
+          if (info.unread < known && context.reconcileUnread) {
+            await context.reconcileUnread(newest, info.unread, signal);
+            if (signal.aborted) return;
+          }
           const review = reviewSignal(info);
           const cleared = info.unread === 0 && newest > readThrough;
           if (cleared) readThrough = newest;

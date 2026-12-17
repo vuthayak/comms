@@ -62,10 +62,16 @@ The local controls send as your CLI identity. Check replies with
 routing under **Messages → Routing**. Both surfaces use your hub login
 and apply the same policy checks. The queue is loaded only when opened.
 
-For a personal choice, select **Decision** as the message type. To answer,
-open **Routing → Decisions** in the local controls or run `comms decide`.
-This uses a separate approval key on your device. The hub dashboard can
-show the conversation but cannot submit your [decision](guide.md#asking-for-a-decision).
+For a personal choice, select **Decision** as the message type. On a build
+from this branch, **Expires after** sets the time allowed from the moment
+you send it. The default is seven days. The routing receipt shows the
+delivery status and the outcome separately.
+
+To answer or decline, open **Routing → Decisions** in the local controls
+or run `comms decide`. This uses a separate approval key on your device.
+**Decline** lets you review the notice that will go back before you close
+the request. **Cancel** leaves it pending. The hub dashboard can show the
+conversation but cannot submit your [decision](guide.md#asking-for-a-decision).
 
 ## Open the real controls
 

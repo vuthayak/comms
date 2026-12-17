@@ -401,6 +401,11 @@ export class HubClient {
     return this.request('POST', `/v1/owner/decisions/${encodeURIComponent(id)}/answer`, { body });
   }
 
+  /** Turns a decision down: the asker gets the hub's fixed "Declined. No decision was made." Owner key only. Once. */
+  declineDecision(id: string): Promise<SendMessageResponse> {
+    return this.request('POST', `/v1/owner/decisions/${encodeURIComponent(id)}/decline`, {});
+  }
+
   rotateOwnerKey(): Promise<OwnerKeyResponse> {
     return this.request('POST', '/v1/owner/key/rotate');
   }
@@ -426,7 +431,11 @@ export class HubClient {
 
   // -- messages --------------------------------------------------------------
 
-  send(req: SendMessageRequest): Promise<SendMessageResponse> {
+  async send(req: SendMessageRequest): Promise<SendMessageResponse> {
+    // A hub from before deadlines drops the field it doesn't know and would keep the decision open forever.
+    if (req.kind === 'decision' && req.decisionTtlSeconds !== undefined && (await this.health()).features?.decisionExpiry !== true) {
+      throw new HubRequestError('invalid_request', 'Update the hub to send a decision with a deadline.', 0);
+    }
     return this.request('POST', '/v1/messages', req);
   }
 

@@ -235,6 +235,7 @@ th:last-child { width: 42px; }
 .messages th:nth-child(2) { width: 13%; }
 .messages th:nth-child(4) { width: 12%; }
 td .inline { max-width: 100%; vertical-align: middle; }
+td.kind-cell .inline { flex-wrap: wrap; gap: 4px; }
 td .stack { gap: 2px; }
 td .stack > small { display: block; }
 td .stack > small.inline { display: flex; gap: 5px; }
@@ -362,7 +363,7 @@ dd { min-width: 0; }
 .thread-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 13.5px; }
 .thread-heading strong { color: var(--ink); }
 .thread .body { white-space: pre-wrap; line-height: 1.6; padding: 12px 0; }
-.thread-meta { color: var(--muted); font-size: 12px; }
+.thread-meta { color: var(--muted); font-size: 12px; flex-wrap: wrap; }
 .thread-meta button { font-size: 13px; min-height: 30px; }
 dialog .network { height: min(60vh, 480px); }
 .paging { justify-content: center; font-size: 13px; }

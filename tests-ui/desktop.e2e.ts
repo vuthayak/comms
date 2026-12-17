@@ -538,6 +538,48 @@ test('connects Claude Chat from Agents and edits just one of two inboxes on its 
   }
 });
 
+test('offline decisions can be declined and time out without an answer', async ({ page }, testInfo) => {
+  const file = testInfo.outputPath('decisions.html');
+  execFileSync(process.execPath, ['scripts/preview.mjs', file]);
+  const requests: string[] = [];
+  page.on('request', req => { if (/^https?:/.test(req.url())) requests.push(req.url()); });
+  await page.clock.install();
+  await page.goto(pathToFileURL(file).href);
+  const dialog = page.getByRole('dialog');
+  await btn(page, 'Routing').click();
+  await btn(page, 'Decisions').click();
+  await action(page, 'Decline').click();
+  await action(page, 'Decline decision').click();
+  await expect(dialog).toBeHidden();
+  await btn(page, 'Decisions').click();
+  await expect(dialog).toContainText('No decisions waiting');
+
+  await page.reload();
+  await btn(page, 'Routing').click();
+  await btn(page, 'New message').click();
+  await page.getByLabel('Message type').selectOption('decision');
+  const ttl = page.getByLabel('Expires after');
+  await ttl.selectOption('2592000');
+  await expect(dialog).toContainText('expires early');
+  await ttl.selectOption('900');
+  await page.getByLabel('Person', { exact: true }).fill('Maya');
+  await page.locator('textarea').fill('Ship today?');
+  await action(page, 'Ask for a decision').click();
+  const receipt = page.locator('.route-receipt');
+  await expect(receipt).toContainText('Decision pending');
+  await page.clock.fastForward(901_000);
+  await expect(receipt).toContainText('Decision expired');
+  await expect(page.locator('.route-activity')).toContainText('Decision expired');
+  await btn(page, 'Decisions').click();
+  await action(page, 'Decline').click();
+  await page.clock.fastForward(86_400_000);
+  await action(page, 'Decline decision').click();
+  await expect(dialog.getByRole('alert')).toContainText('expired');
+  await action(page, 'Refresh decisions').click();
+  await expect(dialog).toContainText('No decisions waiting');
+  expect(requests).toEqual([]);
+});
+
 test('the offline preview routes a person across two projects and keeps the sample queue private', async ({ page }, testInfo) => {
   const file = testInfo.outputPath('routing.html');
   execFileSync(process.execPath, ['scripts/preview.mjs', file]);

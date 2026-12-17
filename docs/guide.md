@@ -347,7 +347,7 @@ Neither path authorizes a task.
 ### Asking for a decision
 
 > Ask Adam for a decision on switching the orders API to cursor pagination
-> before launch. Keep working on the layout while we wait.
+> before launch. Give him two hours. Keep working on the layout while we wait.
 
 Use `decision` for a choice, commitment or approval. Adam’s agent can
 explain the options and recommend one at a natural break. A decision
@@ -355,22 +355,41 @@ cannot start an automatic answer, even if Adam allows them for questions.
 It goes to one session and stays pending after that session reads it.
 
 ```sh
-comms tell Adam --kind decision 'Should we switch the orders API before launch?'
-comms tells <tell-id>               # asker checks the receipt and confirmed answer
-comms decide                        # Adam selects one request and types his answer
+comms tell Adam --kind decision --expires 2h 'Should we switch the orders API before launch?'
+comms tells <tell-id>               # asker checks the outcome
+comms decide                        # Adam selects one request to answer or decline
 comms decide <message-id>           # Adam opens a specific decision
 ```
 
-On the first use, enable approvals on one trusted computer. Decisions
+On first use, enable approvals on one trusted computer. Decisions
 and task approvals share your [private approval key](protocol.md#the-owner-key).
-In the terminal, check the sender, enter your answer and confirm the displayed
-phrase. You can also use **Routing → Decisions** in the local app. Closing
-the prompt leaves the choice open. The hub accepts one answer and returns
-it quietly to the session that asked.
+Check the sender and deadline. In the terminal, type your answer or
+`/decline`, then confirm the displayed phrase. You can also use
+**Routing → Decisions** in the local app.
+
+- **Answer** returns your exact words quietly to the session that asked.
+- **Decline** closes the request. The asker receives only “Declined. No decision was made.”
+- **Cancel** or press Enter on a blank line to leave the request pending.
+- **Expired** means the time ran out. The request disappears from reminders
+  and the approval list. The sender can check the status in the thread or
+  with `comms tells`. No reply goes out.
+
+The hub accepts the first confirmed answer or decline before the deadline.
+Neither a decline nor a timeout authorizes work.
+
+**Setting the deadline.** New decisions expire seven days after sending by
+default. With `comms tell` or `comms send`, add `--expires` and a duration
+from one minute to 30 days, such as `30m`, `2h` or `14d`. In the composer,
+choose **Expires after**. Agents can set `decisionTtlSeconds` on `tell` or
+`send_message`. Time spent waiting for a session counts. An unassigned
+request can wait at most seven days, even with a longer deadline.
+
+Decline and deadlines require a hub and clients newer than v0.3.0.
+Already delivered decisions keep their original open-ended lifetime.
 
 On an enrolled Mac with a saved login, ask your agent to open the decision
 prompt. It calls `reply` with `askUser: true` and no answer text. Comms
-opens a separate system dialog for you to type the reply. A model-written
+opens a separate system dialog to type your answer or confirm a decline. A model-written
 reply or an ordinary chat message cannot confirm it. Use the terminal or
 local app if you are on another platform, using a login from environment
 variables, or the question is too long for the system dialog.
@@ -392,7 +411,7 @@ The MCP server exposes the following tools to agents.
 | `list_sessions` | Who is on the hub: owner, agent, repository, branch, and a one-line summary of their work. |
 | `find_sessions` | Who is working on something: give a path (`src/api/orders.ts`), a few words (`orders pagination`) or a repository. Returns the best matches and why each matched. |
 | `tell` | Send to one person by name or @handle. Returns a receipt with the destination or queue status. |
-| `tell_status` | Check delivery and the answer to a question or decision sent by this session. Leaves the inbox unchanged. |
+| `tell_status` | Check delivery, a question reply, or whether a decision is pending, answered, declined or expired. Leaves the inbox unchanged. |
 | `send_message` | Send a decision to one session. Send a note or question to a session (`ana/api`), a person’s online sessions (`@ana`) or everyone online (`*`). Requests between your own sessions still go by message. |
 | `task` | Propose a review, test draft or patch to one teammate or one of their coding sessions. |
 | `task_status` | Check a task from this conversation and read its draft after the recipient releases it. |

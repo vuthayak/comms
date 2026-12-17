@@ -288,6 +288,13 @@ export type FindSessionsResponse = z.infer<typeof FindSessionsResponseSchema>;
 export const MessageKindSchema = z.enum(['note', 'question', 'request', 'reply', 'decision']);
 export type MessageKind = z.infer<typeof MessageKindSchema>;
 
+/** Decision deadlines, in seconds. */
+export const DECISION_TTL = { min: 60, max: 2_592_000, default: 604_800 } as const;
+
+/** A decision waits for the person (pending) until they answer or decline it, or its deadline passes (expired). */
+export const DecisionStatusSchema = z.enum(['pending', 'answered', 'declined', 'expired']);
+export type DecisionStatus = z.infer<typeof DecisionStatusSchema>;
+
 /**
  * The hub's own sender, for notices such as overlapping work. Its user name
  * is not a valid handle, so no person can ever hold it or read as it.
@@ -340,6 +347,16 @@ export const MessageSchema = z.object({
    */
   decisionAnswer: z.boolean().optional(),
   /**
+   * The person turned the decision down without choosing: the hub's fixed
+   * reply "Declined. No decision was made.", sent with their owner key. Set by
+   * the hub only, and never together with `decisionAnswer`.
+   */
+  decisionDeclined: z.boolean().optional(),
+  /** A decision's deadline (ISO). Absent on decisions sent before deadlines existed, which never expire. */
+  decisionExpiresAt: z.string().optional(),
+  /** Where a decision stands now, worked out when it is read. On decisions only. */
+  decisionStatus: DecisionStatusSchema.optional(),
+  /**
    * A notice from the hub about this task ("k_…"). Its body is a fixed line,
    * never text from the task, and it asks nothing of the reader.
    */
@@ -381,6 +398,8 @@ export const SendMessageRequestSchema = z
      * once, with the idempotency key "auto:<question id>".
      */
     auto: z.boolean().optional(),
+    /** How long the person has to answer a decision, from now. Decisions only; default 7 days. */
+    decisionTtlSeconds: z.number().int().min(DECISION_TTL.min).max(DECISION_TTL.max).optional(),
   })
   .refine((m) => m.to !== undefined || m.replyTo !== undefined, { message: 'give "to" or "replyTo"' });
 export type SendMessageRequest = z.infer<typeof SendMessageRequestSchema>;
@@ -581,7 +600,11 @@ export const HealthResponseSchema = z.object({
   version: z.string(),
   protocol: z.number(),
   /** Absent on hubs older than work context. */
-  features: z.object({ shareWork: z.boolean() }).optional(),
+  features: z.object({
+    shareWork: z.boolean(),
+    /** The hub keeps decision deadlines (decisionTtlSeconds). Absent on older hubs, which drop the field from /v1/messages. */
+    decisionExpiry: z.boolean().optional(),
+  }).optional(),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
@@ -701,6 +724,8 @@ export const TellRequestSchema = z.strictObject({
   kind: TellKindSchema.optional(),
   /** Retry key, unique per sending session. A repeat returns the same tell; a repeat with a different payload is refused. */
   requestId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
+  /** How long the person has to answer a decision, from now, waiting time included. Decisions only; default 7 days. */
+  decisionTtlSeconds: z.number().int().min(DECISION_TTL.min).max(DECISION_TTL.max).optional(),
 });
 export type TellRequest = z.infer<typeof TellRequestSchema>;
 
@@ -723,6 +748,12 @@ export const TellSchema = z.object({
   messageId: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** A decision's deadline (ISO), set when it was sent. `status` stays the delivery status. */
+  decisionExpiresAt: z.string().optional(),
+  /** Last chance to route a queued decision, which can be earlier than the decision deadline. */
+  queueExpiresAt: z.string().optional(),
+  /** Where a delivered decision stands now. */
+  decisionStatus: DecisionStatusSchema.optional(),
 });
 export type Tell = z.infer<typeof TellSchema>;
 
@@ -987,6 +1018,13 @@ export type FailTaskRequest = z.infer<typeof FailTaskRequestSchema>;
 
 export const OwnerKeyResponseSchema = z.object({ ownerKey: z.string() });
 export type OwnerKeyResponse = z.infer<typeof OwnerKeyResponseSchema>;
+
+/** The hub's fixed reply when the person declines a decision. */
+export const DECISION_DECLINE_TEXT = 'Declined. No decision was made.';
+
+/** The person declines a decision: no text, the hub sends a fixed reply. */
+export const DeclineDecisionRequestSchema = z.strictObject({});
+export type DeclineDecisionRequest = z.infer<typeof DeclineDecisionRequestSchema>;
 
 /** The person's answer to a decision: their own words, checked like task text. */
 export const AnswerDecisionRequestSchema = z.strictObject({ body: taskText(LIMITS.body) });

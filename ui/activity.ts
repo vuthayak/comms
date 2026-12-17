@@ -1,7 +1,15 @@
 import { Check, Clock3, RotateCcw, X } from 'lucide';
 import type { Tell } from '../src/protocol.ts';
-import { el, icon, relative, square } from './elements.ts';
+import { el, icon, relative, square, stamp } from './elements.ts';
 import { traceRoute } from './network.ts';
+
+/** Delivery and the person's decision are separate outcomes. */
+export function decisionSummary(tell: Tell) {
+  if (tell.kind !== 'decision') return;
+  if (tell.status === 'queued' && tell.queueExpiresAt) return 'Queue expires ' + stamp(tell.queueExpiresAt);
+  if (tell.decisionStatus === 'pending' && tell.decisionExpiresAt) return 'Decision pending · Expires ' + stamp(tell.decisionExpiresAt);
+  if (tell.decisionStatus) return 'Decision ' + tell.decisionStatus;
+}
 
 // A receipt contains no message body. Only the offline examples supply a quote.
 // Keep this state local to the currently visible page and signed-in account.
@@ -27,13 +35,13 @@ export function routeActivity(map?: HTMLElement, initial?: Tell[]) {
   function play(animate: boolean) {
     if (!current) return;
     if (map) traceRoute(map, current, animate);
+    view.classList.remove('playing');
     if (animate) {
-      view.classList.remove('playing');
       void view.offsetWidth;
       view.classList.add('playing');
     }
   }
-  function show(tell: Tell, example?: string) {
+  function show(tell: Tell, example?: string, animate = true) {
     // A locally confirmed send may come back on the next poll even after
     // the user cleared the animation. Only a change of outcome replays it.
     previous?.set(tell.id, tell.status);
@@ -56,10 +64,12 @@ export function routeActivity(map?: HTMLElement, initial?: Tell[]) {
       : tell.reason.replace(/^sent to [^:]+: /, '');
     const path = el('div', 'route-path', el('strong', '', tell.from.name), el('i', 'leg'), mark,
       el('i', 'leg'), el('strong', '', destination), el('span', 'outcome', icon(queued ? Clock3 : Check, 14), outcome));
-    label.replaceChildren(path, el('small', '', example ? '“' + example + '”' : relative(tell.updatedAt), ' · ', summary));
+    const decision = decisionSummary(tell);
+    label.replaceChildren(path, el('small', '', example ? '“' + example + '”' : relative(tell.updatedAt), ' · ', summary,
+      decision && ' · ' + decision));
     view.dataset.outcome = tell.status;
     view.hidden = false;
-    play(true);
+    play(animate);
   }
 
   // The first read is a baseline. A heartbeat or a new session timestamp
@@ -68,6 +78,9 @@ export function routeActivity(map?: HTMLElement, initial?: Tell[]) {
     if (!recent) return;
     const before = previous;
     previous = statuses(recent);
+    // Refresh a decision in place, without replaying the delivery.
+    const active = current && recent.find(t => t.id === current?.id);
+    if (active && active.status === current?.status && active.decisionStatus !== current.decisionStatus) show(active, undefined, false);
     if (!before) return;
     const changed = recent.filter(t => before.get(t.id) !== t.status &&
       (t.status === 'delivered' || t.status === 'queued' || t.id === current?.id));

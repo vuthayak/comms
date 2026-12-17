@@ -89,8 +89,8 @@ engines. It tries the terminal pair and, on macOS, the bundled desktop
 engines when available. A local model fixture supplies one factual answer
 and one refusal. The test checks the selected conversation, tool isolation,
 quiet reply and absence of a new turn in the original chat. It also checks
-that an explicit decision starts no copy, rejects an agent reply and
-surfaces the owner-confirmed wording to the requesting chat.
+that an explicit decision starts no copy, rejects an agent reply, returns
+the owner's exact answer and reports a decline separately on a timed request.
 It checks routing and delivery. It cannot measure how well a model recognizes
 sensitive information or decisions in real conversations.
 

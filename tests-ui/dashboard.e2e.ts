@@ -190,6 +190,43 @@ test('sends and replies as the browser, leaving agent deliveries unread', async 
   expect((await alex.client.inbox(sessions[0]!.id)).messages).toHaveLength(1);
 });
 
+test('direct decisions carry the chosen deadline and update the open thread on decline', async ({ page, app }) => {
+  await page.clock.install();
+  const { alex, maya, sessions } = app;
+  await connect(page, app, alex.token);
+  await button(page, 'New message').click();
+  await page.getByLabel('Recipient').selectOption(sessions[1]!.id);
+  const kind = page.getByLabel('Message type', { exact: true });
+  const ttl = page.getByLabel('Expires after');
+  await kind.selectOption('decision');
+  await ttl.selectOption('2592000');
+  await expect(page.getByRole('dialog')).not.toContainText('expires early');
+  await kind.selectOption('note');
+  await expect(ttl).toBeHidden();
+  await kind.selectOption('decision');
+  await page.locator('textarea').fill('Which rollout plan?');
+  // A hub without deadline support would silently discard the requested TTL.
+  await page.route('**/v1/health', route => route.fulfill({ json: { ok: true } }), { times: 1 });
+  await button(page, 'Ask for a decision').click();
+  await expect(page.locator('dialog [role=alert]')).toContainText(/deadline/i);
+  expect((await maya.client.inbox(sessions[1]!.id)).messages.some(m => m.kind === 'decision')).toBe(false);
+  await button(page, 'Ask for a decision').click();
+  await page.getByText('Which rollout plan?', { exact: true }).click();
+  const request = (await maya.client.inbox(sessions[1]!.id)).messages.at(-1)!;
+  expect(request.decisionStatus).toBe('pending');
+  expect(Date.parse(request.decisionExpiresAt!) - Date.parse(request.createdAt)).toBeCloseTo(2_592_000_000, -3);
+  const original = page.locator('dialog article').first();
+  await expect(original).toContainText('Expires');
+  const { ownerKey } = await maya.client.claimOwnerKey();
+  await new HubClient({ url: app.hub.url, token: ownerKey }).declineDecision(request.id);
+  await page.clock.fastForward(5100);
+  await expect(page.locator('dialog article')).toHaveCount(2);
+  await expect(original).toContainText('declined');
+  await expect(original).not.toContainText('Expires');
+  await expect(page.locator('dialog article').last()).toContainText('Declined. No decision was made.');
+  await expect(page.getByRole('dialog')).not.toContainText('Human decision');
+});
+
 test('recovers after losing network access and signs out after token replacement', async ({ page, app }) => {
   await connect(page, app, app.maya.token);
   const route = '**/v1/sessions?*';

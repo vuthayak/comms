@@ -5,7 +5,7 @@ import { offerDecision } from './decision-prompt.ts';
 import type { Mailbox } from './mailbox.ts';
 
 const ordinaryChat = 'Ask your user in this conversation and wait for their answer before replying.';
-const unavailable = 'This question changed or already has a reply. Check the thread before responding.';
+const unavailable = 'This request changed, expired or already has a reply. Check the thread before responding.';
 
 /**
  * Never give a model a yes/no confirmation for text it drafted. Only a
@@ -22,6 +22,7 @@ export async function askForReply(box: Mailbox, id: string, requestId: RequestId
     signal.throwIfAborted();
     const q = thread.find(m => m.id === id);
     if (!q || (q.kind !== 'question' && q.kind !== 'decision') || q.from.id === session.id || q.from.user === '!hub' ||
+        (q.decisionStatus && q.decisionStatus !== 'pending') ||
         !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(q.from.user) ||
         q.to === '*' || (q.to.startsWith('@') && !q.routed) ||
         thread.some(m => m.from.id === session.id && m.replyTo === id && m.kind === 'reply')) return;
@@ -37,9 +38,11 @@ export async function askForReply(box: Mailbox, id: string, requestId: RequestId
     signal.throwIfAborted();
     const thread = await client.sessionThread(session.id, id);
     await box.assertCurrent();
-    const message = thread.find(m => m.decisionAnswer && !m.auto && m.kind === 'reply' && m.replyTo === id && m.from.id === session.id);
+    const message = thread.find(m => (m.decisionAnswer || m.decisionDeclined) && !m.auto && m.kind === 'reply' &&
+      m.replyTo === id && m.thread === id && m.from.id === session.id);
     if (!message) return unavailable;
-    return { sent: true, decisionAnswer: true, id: message.id, thread: message.thread, replyTo: id } as const;
+    const outcome = message.decisionDeclined ? { decisionDeclined: true } : { decisionAnswer: true };
+    return { sent: true, ...outcome, id: message.id, thread: message.thread, replyTo: id } as const;
   }
   if (!box.dedicated || !mcp.getClientCapabilities()?.elicitation?.form) {
     return { sent: false, reason: ordinaryChat } as const;

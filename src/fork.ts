@@ -54,7 +54,7 @@ export interface AutoAnswerOptions {
 
 /** Whether a message is one this machine should try to answer automatically, before asking the hub. */
 export function wantsAutoAnswer(message: InboxMessage, env?: Record<string, string | undefined>): boolean {
-  if (!message.autoAnswer || message.kind !== 'question' || message.decisionAnswer) return false;
+  if (!message.autoAnswer || message.kind !== 'question' || message.decisionAnswer || message.decisionDeclined) return false;
   // A historical routed message can never become eligible just because the
   // owner enabled the new option. Only a new, marked delivery can qualify.
   const eligible = message.routed || message.passive

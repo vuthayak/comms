@@ -135,11 +135,12 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
   }
   let invite: CreateInviteResponse | undefined;
   switch (action.type) {
-    case 'decisions': case 'answerDecision': {
+    case 'decisions': case 'answerDecision': case 'declineDecision': {
       if (!config) throw new Error('Choose a workspace first.');
       const desk = new Decisions(config, checkConnection);
       if (action.type === 'decisions') return { decisions: await desk.list() };
-      await desk.answer(action.id, action.proof, action.body);
+      if (action.type === 'declineDecision') await desk.decline(action.id, action.proof);
+      else await desk.answer(action.id, action.proof, action.body);
       return { changed: true };
     }
     case 'tasks': case 'enableTasks': case 'runTask': case 'declineTask': case 'laterTask':
@@ -197,14 +198,15 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
       return { changed: true };
     case 'tell': {
       const hub = client();
-      const { person, body, kind, requestId } = action;
+      const { type, ...request } = action;
+      const { person, body, kind, requestId } = request;
       const sender = await human(hub);
       if (expected !== revision()) throw new Error('Your login changed. Refresh the page to continue.');
       if (kind === 'request' && !await ownRequest(hub, sender.user, { person })) {
         const { task } = await hub.createTask(requestTask(sender.id, { person }, body, requestId));
         return { task };
       }
-      const { tell } = await hub.tell({ from: sender.id, person, body, kind, requestId });
+      const { tell } = await hub.tell({ ...request, from: sender.id });
       return { tell };
     }
     case 'overview': {

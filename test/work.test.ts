@@ -129,7 +129,7 @@ describe('sharing on the hub', () => {
     let admin = await start(true);
     const { token } = await admin.adminCreateUser({ name: 'ben' });
     let ben = new HubClient({ url: hub.url, token });
-    expect((await ben.health()).features).toEqual({ shareWork: true });
+    expect((await ben.health()).features).toMatchObject({ shareWork: true });
     const s = await ben.registerSession({ key: 'k', agent: 'codex', repo: 'acme/api' });
     const work = { files: ['src/api/orders.ts'], commits: ['Add cursor type'] };
     expect((await ben.updateSession(s.id, { work })).work).toEqual(work);
@@ -140,7 +140,7 @@ describe('sharing on the hub', () => {
     await hub.close();
     admin = await start(false);
     ben = new HubClient({ url: hub.url, token });
-    expect((await ben.health()).features).toEqual({ shareWork: false });
+    expect((await ben.health()).features).toMatchObject({ shareWork: false });
     expect((await ben.getSession(s.id)).work).toBeNull();
     expect((await ben.updateSession(s.id, { work })).work).toBeNull();
     await hub.close();

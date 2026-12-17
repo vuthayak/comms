@@ -119,6 +119,29 @@ export class Mailbox {
     return this.serialize(() => this.markRead(messages));
   }
 
+  /** Expiration and owner actions have no incoming event in this mailbox.
+   * Only remove known entries. New deliveries and local acks can race the read. */
+  async reconcileUnread(through: number, count: number, signal: AbortSignal): Promise<void> {
+    const stale = new Set<string>();
+    for (const m of this.unread.values()) if (m.seq <= through) stale.add(m.id);
+    if (count >= stale.size) return;
+    if (count > 0) {
+      const { client, session } = this.context;
+      let after = 0;
+      while (after < through) {
+        const page = await client.inbox(session.id, { after, limit: LIMITS.inboxPage }, signal);
+        for (const m of page.messages) stale.delete(m.id);
+        if (page.messages.length < LIMITS.inboxPage || page.cursor <= after) break;
+        after = page.cursor;
+      }
+    }
+    await this.serialize(async () => {
+      if (signal.aborted || this.signal.aborted) return;
+      for (const id of stale) this.unread.delete(id);
+      if (stale.size) await this.publishUnread();
+    });
+  }
+
   private async markRead(messages: InboxMessage[]): Promise<void> {
     const { client, session } = this.context;
     const unread = messages.filter((m) => !m.readAt);

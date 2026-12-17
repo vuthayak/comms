@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_POLICY, DisplayNameSchema, HUB_SENDER, PolicySchema, SessionPolicyOverridesSchema, TASK_LIMITS } from '../protocol.ts';
+import { DECISION_TTL, DEFAULT_POLICY, DisplayNameSchema, HUB_SENDER, PolicySchema, SessionPolicyOverridesSchema, TASK_LIMITS } from '../protocol.ts';
 import type {
   InboxMessage, Invite, Message, MessageKind, Policy, RegisterSessionRequest, Role, SessionPolicyOverrides, TaskKind, TaskStatus,
   TellKind, TellStatus,
@@ -67,6 +67,11 @@ export interface NewMessage {
   quiet?: false;
   /** The person's answer to a decision. Set only by the hub's owner route; it is always quiet. */
   decisionAnswer?: true;
+  /** The hub's fixed reply when the person declines a decision. Set only by the owner route; always quiet. */
+  decisionDeclined?: true;
+  /** A decision's deadline (ISO), and the time it was given, in seconds, for comparing retries. */
+  decisionExpiresAt?: string;
+  decisionTtl?: number;
   /** A hub notice about this task. */
   task?: string;
 }
@@ -93,6 +98,8 @@ export interface TellRow {
   createdAt: string;
   updatedAt: string;
   expiresAt: string;
+  /** A decision's deadline, carried exactly onto its message when it is delivered. */
+  decisionExpiresAt: string | null;
 }
 
 export interface NewTell {
@@ -104,7 +111,9 @@ export interface NewTell {
   payloadHash: string;
   reason: string;
   ownerReason: string;
+  /** For a decision, no later than its deadline: waiting never outlives it. */
   expiresAt: string;
+  decisionExpiresAt?: string | null;
 }
 
 /** One direct message between the sending session and a candidate, for the matcher. */
@@ -234,14 +243,31 @@ type InviteCode = `ci_${string}`;
 const SESSION_COLUMNS = `id, name, user, key, agent, repo, branch, dir, host, summary, work,
   created_at AS createdAt, last_seen_at AS lastSeenAt, closed_at AS closedAt`;
 
+/** SQL condition on reply `x`: it settles the decision it answers, as the person's answer or decline. */
+const OUTCOME = `(x.decision_answer = 1 OR x.decision_declined = 1)`;
+
 const MESSAGE_COLUMNS = `m.seq, m.id, m.thread, m.reply_to, m.from_session, m.from_name, m.from_user,
-  m.from_agent, m.to_addr, m.kind, m.body, m.auto, m.routed, m.passive, m.decision_answer, m.task, m.created_at`;
+  m.from_agent, m.to_addr, m.kind, m.body, m.auto, m.routed, m.passive, m.decision_answer, m.decision_declined,
+  m.decision_expires_at, m.decision_ttl, m.task, m.created_at,
+  CASE WHEN m.kind = 'decision' THEN (SELECT CASE WHEN x.decision_answer = 1 THEN 'answered' ELSE 'declined' END
+    FROM messages x WHERE x.reply_to = m.id AND ${OUTCOME}) END AS decision_outcome`;
 
 /** SQL condition on message `m`: quiet mail, which never wakes anyone. Decisions are quiet too. */
 const QUIET = `(m.routed = 1 OR m.passive = 1 OR m.kind = 'decision')`;
 
-/** SQL condition on message `m` (a decision): the person has answered it. */
-const DECISION_ANSWERED = `EXISTS (SELECT 1 FROM messages x WHERE x.reply_to = m.id AND x.decision_answer = 1)`;
+/** SQL condition on message `m` (a decision): the person has answered or declined it. */
+const DECISION_SETTLED = `EXISTS (SELECT 1 FROM messages x WHERE x.reply_to = m.id AND ${OUTCOME})`;
+
+/**
+ * SQL condition on message `m`, taking the time now (ISO): a decision whose
+ * deadline passed with no answer. It leaves inboxes, counts and the person's
+ * list, and stays in history.
+ */
+/** One outcome per decision, answer or decline, and a quick "is it settled". */
+const DECISION_OUTCOME_INDEX =
+  'CREATE UNIQUE INDEX IF NOT EXISTS messages_decision_outcome ON messages(reply_to) WHERE decision_answer = 1 OR decision_declined = 1';
+
+const EXPIRED_DECISION = `(m.kind = 'decision' AND m.decision_expires_at IS NOT NULL AND m.decision_expires_at <= ? AND NOT ${DECISION_SETTLED})`;
 
 /**
  * SQL condition on a delivery `d` of message `m`: not a request from someone
@@ -279,6 +305,10 @@ interface MessageRecord {
   routed?: number | null;
   passive?: number | null;
   decision_answer?: number | null;
+  decision_declined?: number | null;
+  decision_expires_at?: string | null;
+  decision_ttl?: number | null;
+  decision_outcome?: 'answered' | 'declined' | null;
   task?: string | null;
   created_at: string;
   read_at?: string | null;
@@ -291,7 +321,8 @@ function marked(r: { auto_answer?: number | null; background?: number | null; qu
   return r?.auto_answer === 1 && (r.quiet !== 1 || r.background === 1);
 }
 
-function toMessage(r: MessageRecord): Message {
+/** A stored message as clients see it. `now` (ISO) decides whether a pending decision has expired. */
+function toMessage(r: MessageRecord, now: string): Message {
   return {
     id: r.id,
     seq: r.seq,
@@ -305,6 +336,11 @@ function toMessage(r: MessageRecord): Message {
     ...(r.routed === 1 ? { routed: true } : {}),
     ...(r.passive === 1 ? { passive: true } : {}),
     ...(r.decision_answer === 1 ? { decisionAnswer: true } : {}),
+    ...(r.decision_declined === 1 ? { decisionDeclined: true } : {}),
+    ...(r.kind === 'decision' ? {
+      ...(r.decision_expires_at ? { decisionExpiresAt: r.decision_expires_at } : {}),
+      decisionStatus: r.decision_outcome ?? (r.decision_expires_at && r.decision_expires_at <= now ? 'expired' as const : 'pending' as const),
+    } : {}),
     ...(r.task ? { task: r.task } : {}),
     createdAt: r.created_at,
   };
@@ -347,7 +383,8 @@ CREATE TABLE IF NOT EXISTS routing_defaults (
 
 const TELL_COLUMNS = `id, from_session AS fromSession, from_name AS fromName, from_user AS fromUser, to_user AS toUser, kind, body,
   request_id AS requestId, payload_hash AS payloadHash, status, reason, owner_reason AS ownerReason, session_id AS sessionId,
-  session_name AS sessionName, message_id AS messageId, created_at AS createdAt, updated_at AS updatedAt, expires_at AS expiresAt`;
+  session_name AS sessionName, message_id AS messageId, created_at AS createdAt, updated_at AS updatedAt, expires_at AS expiresAt,
+  decision_expires_at AS decisionExpiresAt`;
 
 const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
@@ -562,8 +599,27 @@ export class Store {
     }
     // Hubs created before decisions.
     if (!has('messages', 'decision_answer')) this.db.exec('ALTER TABLE messages ADD COLUMN decision_answer INTEGER NOT NULL DEFAULT 0');
-    // At most one answer per decision, and a quick "is it answered".
-    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS messages_decision_answer ON messages(reply_to) WHERE decision_answer = 1');
+    // Decisions delivered before the upgrade keep their original open-ended lifetime.
+    // In one transaction, so the outcome index never goes missing halfway.
+    if (!has('messages', 'decision_declined') || !has('messages', 'decision_expires_at') || !has('messages', 'decision_ttl')
+      || !has('tells', 'decision_expires_at')) {
+      this.transaction(() => {
+        if (!has('messages', 'decision_declined')) this.db.exec('ALTER TABLE messages ADD COLUMN decision_declined INTEGER NOT NULL DEFAULT 0');
+        if (!has('messages', 'decision_expires_at')) this.db.exec('ALTER TABLE messages ADD COLUMN decision_expires_at TEXT');
+        if (!has('messages', 'decision_ttl')) this.db.exec('ALTER TABLE messages ADD COLUMN decision_ttl INTEGER');
+        if (!has('tells', 'decision_expires_at')) {
+          this.db.exec('ALTER TABLE tells ADD COLUMN decision_expires_at TEXT');
+          // A decision still waiting for a session gets the default time, counted from when it was sent,
+          // so it expires once delivered. Delivered ones are left without a deadline.
+          this.db.exec(`UPDATE tells SET decision_expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+${DECISION_TTL.default} seconds')
+                        WHERE kind = 'decision' AND status = 'queued'`);
+        }
+        this.db.exec('DROP INDEX IF EXISTS messages_decision_answer');
+        this.db.exec(DECISION_OUTCOME_INDEX);
+      });
+    }
+    // One outcome per decision, answer or decline, and a quick "is it settled". Made above with the columns; this only repairs.
+    this.db.exec(DECISION_OUTCOME_INDEX);
     // One background attempt per session and question, kept across restarts.
     this.db.exec(`CREATE TABLE IF NOT EXISTS auto_attempts (
       session_id   TEXT NOT NULL,
@@ -817,7 +873,8 @@ export class Store {
     this.db.close();
   }
 
-  private timestamp(): string {
+  /** The time now, as the hub stores it (ISO). */
+  timestamp(): string {
     return this.now().toISOString();
   }
 
@@ -1052,18 +1109,24 @@ export class Store {
 
   // -- messages ------------------------------------------------------------
 
+  /** A stored message as clients see it, with a decision's status as of now. */
+  private view(r: MessageRecord, asOf = this.timestamp()): Message {
+    return toMessage(r, asOf);
+  }
+
   addMessage(input: NewMessage): Message {
     return this.transaction(() => {
       const id = randomId('m');
       const thread = input.replyTo ? input.replyTo.thread : id;
       // Quiet all the way back: an answer to a routed or quiet message is quiet too. Set here only, never by a sender.
-      const passive = input.decisionAnswer === true
+      const passive = input.decisionAnswer === true || input.decisionDeclined === true
         || (input.quiet !== false && input.replyTo !== null && (input.replyTo.routed === true || input.replyTo.passive === true));
       const createdAt = this.timestamp();
       const result = this.db
         .prepare(
-          `INSERT INTO messages (id, thread, reply_to, from_session, from_name, from_user, from_agent, to_addr, kind, body, auto, routed, passive, decision_answer, task, created_at, idem_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO messages (id, thread, reply_to, from_session, from_name, from_user, from_agent, to_addr, kind, body, auto, routed, passive,
+             decision_answer, decision_declined, decision_expires_at, decision_ttl, task, created_at, idem_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -1080,6 +1143,9 @@ export class Store {
           input.routed ? 1 : 0,
           passive ? 1 : 0,
           input.decisionAnswer ? 1 : 0,
+          input.decisionDeclined ? 1 : 0,
+          input.kind === 'decision' ? input.decisionExpiresAt ?? null : null,
+          input.kind === 'decision' ? input.decisionTtl ?? null : null,
           input.task ?? null,
           createdAt,
           input.idempotencyKey ?? null,
@@ -1103,6 +1169,11 @@ export class Store {
         ...(input.routed ? { routed: true } : {}),
         ...(passive ? { passive: true } : {}),
         ...(input.decisionAnswer ? { decisionAnswer: true as const } : {}),
+        ...(input.decisionDeclined ? { decisionDeclined: true as const } : {}),
+        ...(input.kind === 'decision' ? {
+          ...(input.decisionExpiresAt ? { decisionExpiresAt: input.decisionExpiresAt } : {}),
+          decisionStatus: 'pending' as const,
+        } : {}),
         ...(input.task ? { task: input.task } : {}),
         createdAt,
       };
@@ -1113,7 +1184,7 @@ export class Store {
     const row = this.db.prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.id = ?`).get(id) as
       | MessageRecord
       | undefined;
-    return row ? toMessage(row) : null;
+    return row ? this.view(row) : null;
   }
 
   /** The message this session already sent under the key, if any. */
@@ -1121,39 +1192,50 @@ export class Store {
     const row = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.from_session = ? AND m.idem_key = ?`)
       .get(sessionId, key) as MessageRecord | undefined;
-    return row ? toMessage(row) : null;
+    return row ? this.view(row) : null;
   }
 
   /** Messages addressed to the session, oldest first. */
   inbox(sessionId: string, query: { unread: boolean; after: number; limit: number }): InboxMessage[] {
+    // One time for the whole read, so what is left out and the status shown agree.
+    const asOf = this.timestamp();
     const rows = this.db
       .prepare(
         `SELECT ${MESSAGE_COLUMNS}, d.read_at, d.auto_answer, d.background FROM deliveries d JOIN messages m ON m.seq = d.message_seq
          WHERE d.session_id = ? AND d.message_seq > ? ${query.unread ? 'AND d.read_at IS NULL' : ''} AND ${NOT_FOREIGN_REQUEST}
+           AND NOT ${EXPIRED_DECISION}
          ORDER BY d.message_seq LIMIT ?`,
       )
-      .all(sessionId, query.after, query.limit) as unknown as MessageRecord[];
+      .all(sessionId, query.after, asOf, query.limit) as unknown as MessageRecord[];
     return rows.map((r) => {
       // The same as QUIET.
       const quiet = r.routed === 1 || r.passive === 1 || r.kind === 'decision' ? 1 : 0;
       const background = quiet === 1 && marked({ ...r, quiet });
-      return { ...toMessage(r), readAt: r.read_at ?? null, autoAnswer: marked({ ...r, quiet }), ...(background ? { background: true } : {}) };
+      return { ...this.view(r, asOf), readAt: r.read_at ?? null, autoAnswer: marked({ ...r, quiet }), ...(background ? { background: true } : {}) };
     });
   }
 
-  unreadCount(sessionId: string): number {
+  unreadCount(sessionId: string, asOf = this.timestamp()): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) AS n FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST}`)
-      .get(sessionId) as { n: number };
+                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST} AND NOT ${EXPIRED_DECISION}`)
+      .get(sessionId, asOf) as { n: number };
     return Number(row.n);
   }
 
   // -- decisions -------------------------------------------------------------
 
-  /** Whether the person has answered this decision. */
-  decisionAnswered(messageId: string): boolean {
-    return this.db.prepare('SELECT 1 FROM messages WHERE reply_to = ? AND decision_answer = 1').get(messageId) !== undefined;
+  /** How the person settled this decision, if they have. */
+  decisionOutcome(messageId: string): 'answered' | 'declined' | null {
+    const row = this.db.prepare('SELECT decision_answer AS answer FROM messages x WHERE x.reply_to = ? AND ' + OUTCOME)
+      .get(messageId) as { answer: number } | undefined;
+    return row ? (row.answer === 1 ? 'answered' : 'declined') : null;
+  }
+
+  /** The time a decision was given, in seconds, as sent; null for one from before deadlines. */
+  decisionTtl(messageId: string): number | null {
+    const row = this.db.prepare('SELECT decision_ttl AS ttl FROM messages WHERE id = ?').get(messageId) as { ttl: number | null } | undefined;
+    return row?.ttl ?? null;
   }
 
   /**
@@ -1165,14 +1247,16 @@ export class Store {
   pendingDecisionsFor(user: string, limit: number, keep: (message: Message, sessionId: string) => boolean): Message[] {
     const page = this.db.prepare(`SELECT ${MESSAGE_COLUMNS}, d.session_id AS target FROM messages m
                 JOIN deliveries d ON d.message_seq = m.seq JOIN sessions s ON s.id = d.session_id
-                WHERE m.kind = 'decision' AND s.user = ? AND m.seq > ? AND NOT ${DECISION_ANSWERED}
+                WHERE m.kind = 'decision' AND s.user = ? AND m.seq > ? AND NOT ${DECISION_SETTLED} AND NOT ${EXPIRED_DECISION}
                 ORDER BY m.seq LIMIT 200`);
     const out: Message[] = [];
+    // One time across every page, so a decision is not left out on one page and shown expired on the next.
+    const asOf = this.timestamp();
     let after = 0;
     for (;;) {
-      const rows = page.all(user, after) as unknown as (MessageRecord & { target: string })[];
+      const rows = page.all(user, after, asOf) as unknown as (MessageRecord & { target: string })[];
       for (const r of rows) {
-        const message = toMessage(r);
+        const message = this.view(r, asOf);
         if (keep(message, r.target)) out.push(message);
         if (out.length >= limit) return out;
       }
@@ -1182,12 +1266,13 @@ export class Store {
   }
 
   /** Decisions this session has read and its person has not answered: who sent each, for a policy check. */
-  readPendingDecisions(sessionId: string): Iterable<{ id: string; fromSession: string }> {
+  readPendingDecisions(sessionId: string, asOf = this.timestamp()): Iterable<{ id: string; fromSession: string }> {
     return this.db
       .prepare(`SELECT m.id, m.from_session AS fromSession FROM messages m JOIN deliveries d ON d.message_seq = m.seq
-                WHERE d.session_id = ? AND m.kind = 'decision' AND d.read_at IS NOT NULL AND NOT ${DECISION_ANSWERED}
+                WHERE d.session_id = ? AND m.kind = 'decision' AND d.read_at IS NOT NULL AND NOT ${DECISION_SETTLED}
+                  AND NOT ${EXPIRED_DECISION}
                 ORDER BY m.seq`)
-      .iterate(sessionId) as unknown as Iterable<{ id: string; fromSession: string }>;
+      .iterate(sessionId, asOf) as unknown as Iterable<{ id: string; fromSession: string }>;
   }
 
   /**
@@ -1201,7 +1286,7 @@ export class Store {
    *    `inFlightMs` after its claim. It only rises as time passes, so a client
    *    can mention each one once. 0 when there is none.
    */
-  unreadSummary(sessionId: string, inFlightMs: number): { unread: number; quiet: number; last: number; mail: number; returned: number } {
+  unreadSummary(sessionId: string, inFlightMs: number, asOf = this.timestamp()): { unread: number; quiet: number; last: number; mail: number; returned: number } {
     const now = this.now().getTime();
     const since = new Date(now - inFlightMs).toISOString();
     // As hasReplied: a reply from this session that reached the one who asked, not one sent elsewhere.
@@ -1212,8 +1297,8 @@ export class Store {
                   COALESCE(MAX(CASE WHEN EXISTS (SELECT 1 FROM auto_attempts a WHERE a.session_id = d.session_id AND a.message_seq = d.message_seq
                     AND ((a.finished_at IS NULL AND a.claimed_at > ?) OR ${answered})) THEN NULL ELSE d.message_seq END), 0) AS mail
                 FROM deliveries d JOIN messages m ON m.seq = d.message_seq
-                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST}`)
-      .get(since, sessionId) as { n: number; quiet: number; last: number; mail: number };
+                WHERE d.session_id = ? AND d.read_at IS NULL AND ${NOT_FOREIGN_REQUEST} AND NOT ${EXPIRED_DECISION}`)
+      .get(since, sessionId, asOf) as { n: number; quiet: number; last: number; mail: number };
     const attempts = this.db
       .prepare(`SELECT a.claimed_at AS claimedAt, a.finished_at AS finishedAt FROM auto_attempts a
                 JOIN deliveries d ON d.session_id = a.session_id AND d.message_seq = a.message_seq
@@ -1281,7 +1366,7 @@ export class Store {
     const rows = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.thread = ? AND ${VISIBLE_TO_USER} ORDER BY m.seq`)
       .all(threadId, user, user) as unknown as MessageRecord[];
-    return rows.map(toMessage);
+    return rows.map((r) => this.view(r));
   }
 
   /** Full audit view, available only to the admin. */
@@ -1289,7 +1374,7 @@ export class Store {
     const rows = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.thread = ? ORDER BY m.seq`)
       .all(threadId) as unknown as MessageRecord[];
-    return rows.map(toMessage);
+    return rows.map((r) => this.view(r));
   }
 
   /** A thread as one session saw it: only the messages it sent or received. */
@@ -1297,7 +1382,7 @@ export class Store {
     const rows = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.thread = ? AND ${VISIBLE_TO_SESSION} ORDER BY m.seq`)
       .all(threadId, sessionId, sessionId) as unknown as MessageRecord[];
-    return rows.map(toMessage);
+    return rows.map((r) => this.view(r));
   }
 
   /** True when this session sent or received this message. */
@@ -1318,7 +1403,7 @@ export class Store {
     const rows = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.seq > ? ORDER BY m.seq LIMIT ?`)
       .all(query.after, query.limit) as unknown as MessageRecord[];
-    return rows.map(toMessage);
+    return rows.map((r) => this.view(r));
   }
 
   /** The newest messages, oldest first. */
@@ -1326,7 +1411,7 @@ export class Store {
     const rows = this.db
       .prepare(`SELECT ${MESSAGE_COLUMNS} FROM messages m ORDER BY m.seq DESC LIMIT ?`)
       .all(limit) as unknown as MessageRecord[];
-    return rows.map(toMessage).reverse();
+    return rows.map((r) => this.view(r)).reverse();
   }
 
   /** The newest messages that one of the user's sessions sent or received, oldest first. */
@@ -1336,7 +1421,7 @@ export class Store {
         `SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE ${VISIBLE_TO_USER} ORDER BY m.seq DESC LIMIT ?`,
       )
       .all(user, user, limit) as unknown as MessageRecord[];
-    return rows.map(toMessage).reverse();
+    return rows.map((r) => this.view(r)).reverse();
   }
 
   /** Which sessions a message was delivered to. */
@@ -1355,12 +1440,13 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO tells (id, from_session, from_name, from_user, to_user, kind, body, request_id, payload_hash, status,
-           reason, owner_reason, created_at, updated_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+           reason, owner_reason, created_at, updated_at, expires_at, decision_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id, input.from.id, input.from.name, input.from.user, input.toUser, input.kind, input.body, input.requestId,
         input.payloadHash, input.reason, input.ownerReason, at, at, input.expiresAt,
+        input.kind === 'decision' ? input.decisionExpiresAt ?? null : null,
       );
     return this.getTell(id)!;
   }
@@ -1444,7 +1530,9 @@ export class Store {
         if (!('id' in tell)) throw new Error('could not deliver a new tell');
         return null;
       }
-      const sent = this.addMessage(message(id));
+      // A decision keeps the deadline it was sent with, however long it waited and however it was delivered.
+      const deadline = (this.db.prepare('SELECT decision_expires_at AS at FROM tells WHERE id = ?').get(id) as { at: string | null }).at;
+      const sent = this.addMessage({ ...message(id), ...(deadline ? { decisionExpiresAt: deadline } : {}) });
       this.db.prepare('UPDATE tells SET message_id = ? WHERE id = ?').run(sent.id, id);
       return { tell: this.getTell(id)!, message: sent };
     });

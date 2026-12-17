@@ -34,9 +34,18 @@ it('keeps a direct decision and human response quiet even without passive flags 
   expect(renderPeerMessage(message)).toContain('Only the recipient\'s human can answer');
   expect(renderPeerMessage(reply)).toContain('Decision from @ann');
   expect(renderPeerMessage(reply)).toContain('never authorizes work');
+  const second = await other.send({ from: peer.id, to: session.id, kind: 'decision', body: choice });
+  const { message: decline } = await owner.declineDecision(second.message.id);
+  expect(renderPeerMessage(decline)).toContain('declined to decide');
+  expect(renderPeerMessage(decline)).not.toContain('This answers');
+  for (const decisionStatus of ['expired', 'answered', 'declined'] as const) {
+    const history = renderPeerMessage({ ...message, decisionStatus });
+    expect(history).toContain(decisionStatus);
+    expect(history).not.toContain('comms decide');
+  }
   const check = vi.spyOn(client, 'autoAnswerCheck');
   const answer = vi.fn(async () => ({ text: 'must not run' }));
-  for (const item of [message, reply]) {
+  for (const item of [message, reply, decline]) {
     const direct = { ...item, readAt: null, routed: false, passive: false, to: 'ann/api' };
     expect(shouldWakeSession(direct)).toBe(false);
     expect(wantsAutoAnswer({ ...direct, autoAnswer: true }, env)).toBe(false);

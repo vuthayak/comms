@@ -1,7 +1,7 @@
 import { ArrowRight, Check, Inbox, Route, Send } from 'lucide';
 import type { RoutingChange, RoutingData } from '../src/routing-controls.ts';
 import type { Tell } from '../src/protocol.ts';
-import { routeActivity } from './activity.ts';
+import { decisionSummary, routeActivity } from './activity.ts';
 import { errorText } from './dialog.ts';
 import { agentName, avatar, button, copyButton, dropdown, el, icon, relative, select, stamp, toast } from './elements.ts';
 
@@ -98,13 +98,15 @@ export function routingView(load: () => Promise<RoutingData>, update: (change: R
       el('p', 'description', sent.length ? 'Delivered means the message reached a mailbox. The agent may still be working.' :
         'Messages you send by name will appear here.'));
     for (const tell of sent) {
+      const decision = decisionSummary(tell);
       history.append(el('div', 'route-receipt',
         el('div', 'route-line', el('strong', '', '@' + tell.person), el('span', 'kind ' + tell.status, tell.status),
           el('small', '', relative(tell.updatedAt)),
           (tell.status === 'delivered' || tell.status === 'queued') &&
             button('Show on map', () => showRoute(tell), 'quiet', Route),
           copyButton(tell.id, 'Copy receipt ID ' + tell.id)),
-        el('small', '', tell.from.name + ' · ' + tell.kind + ' · ' + tell.reason)));
+        el('small', '', tell.from.name + ' · ' + tell.kind + ' · ' + tell.reason),
+        decision && el('strong', '', decision)));
     }
     activity.sync(sent);
     area.replaceChildren(activity.view, error, waiting, preference, history);

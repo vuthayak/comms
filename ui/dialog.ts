@@ -14,7 +14,7 @@ type PanelOptions = { submit?: Submit; wide?: boolean; secret?: boolean; subtitl
 export const dialog = byId<HTMLDialogElement>('dialog');
 
 export function errorText(error: unknown): string {
-  if (error instanceof HubRequestError && !error.status) return 'Could not reach the hub. Check your connection and try again.';
+  if (error instanceof HubRequestError && error.code === 'unreachable') return 'Could not reach the hub. Check your connection and try again.';
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }
 

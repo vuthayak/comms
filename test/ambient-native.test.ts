@@ -142,6 +142,19 @@ for (const desktop of [false, true]) {
       expect(await call('tell_status', { tellId: receipt.id })).toMatchObject({
         answer: { decisionAnswer: true, automatic: false, text: expect.stringContaining('Wait until after launch.') },
       });
+      // Declining a time-limited decision must not look like a choice to Codex.
+      const timed = await call('tell', { person: 'Adam', kind: 'decision', message: decision, decisionTtlSeconds: 1800 });
+      const request = timed.tell as { id: string; messageId: string; decisionExpiresAt: string };
+      expect(await owner.ownerDecision(request.messageId)).toMatchObject({
+        decisionStatus: 'pending', decisionExpiresAt: request.decisionExpiresAt,
+      });
+      const { message: decline } = await owner.declineDecision(request.messageId);
+      expect(decline).toMatchObject({ decisionDeclined: true, passive: true, replyTo: request.messageId });
+      const status = await call('tell_status', { tellId: request.id });
+      expect(status.tell).toMatchObject({ decisionStatus: 'declined', to: { id: target.id } });
+      expect(status).not.toHaveProperty('answer');
+      const history = await call('read_thread', { messageId: request.messageId });
+      expect(history.messages).toMatchObject([{ decisionStatus: 'declined' }, { decisionDeclined: true, id: decline.id }]);
       expect(api.copies).toHaveLength(2);
       expect((transcript.match(/"type":"result"/g) ?? []).length).toBe(1);
     } finally {

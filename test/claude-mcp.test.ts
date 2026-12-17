@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runClaudeHook } from '../src/adapters/claude/hooks.ts';
 import { claudeAdapter } from '../src/adapters/claude/index.ts';
 import { readRunState } from '../src/adapters/claude/state.ts';
+import { HubClient } from '../src/client.ts';
 import { startMcp } from '../src/mcp/index.ts';
 import type { Session } from '../src/protocol.ts';
 import { agentFixture } from './agent-fixture.ts';
@@ -59,6 +60,28 @@ const peerSend = (body: string, kind: 'note' | 'question' | 'request' = 'questio
   fixture.other.send({ from: fixture.peer.id, to, body, kind });
 const unreadOnHub = async () => (await fixture.client.inbox(self.id)).messages.map((m) => m.body);
 const hook = (event: string, input: object = {}) => runClaudeHook(event, JSON.stringify(input), { env, pid: PID });
+
+it('removes expired and declined decisions from reminders while another note remains unread', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    await connect(false);
+    const { client, other, hub, peer } = fixture;
+    const owner = new HubClient({ url: hub.url, token: (await client.claimOwnerKey()).ownerKey });
+    const decision = (decisionTtlSeconds: number) => other.send({ from: peer.id, to: self.id, kind: 'decision',
+      body: 'Should this change go out now?', decisionTtlSeconds });
+    const note = await peerSend('Keep this note', 'note');
+    const { message } = await decision(3600);
+    await decision(60);
+    const ids = () => readRunState(PID, env)?.unread.map(entry => entry.id);
+    await vi.waitFor(() => expect(ids()).toHaveLength(3));
+    await owner.declineDecision(message.id);
+    vi.setSystemTime(Date.now() + 61_000);
+    vi.advanceTimersByTime(15_000);
+    await vi.waitFor(() => expect(ids()).toEqual([note.message.id]));
+    expect((await hook('UserPromptSubmit')).stdout).toContain('1 unread message');
+    expect(await unreadOnHub()).toEqual(['Keep this note']);
+  } finally { vi.useRealTimers(); }
+});
 const channelEvents = () => events.filter((e) => e.method === 'notifications/claude/channel');
 
 describe('conversation changes on one Claude Code connection', () => {

@@ -1,5 +1,6 @@
 import { type ClientConfig } from '../config.ts';
 import { Decisions } from '../decisions.ts';
+import { DECISION_DECLINE_TEXT } from '../protocol.ts';
 import { enableTasks } from '../tasks/owner.ts';
 import { confirm, interactive, label, numbered, quote, type Prompt } from './approval.ts';
 import { UsageError } from './client.ts';
@@ -21,14 +22,25 @@ export async function decideOne(io: Prompt, login: ClientConfig, guard: () => Pr
   const { items } = list;
   if (!items.length) { io.say('No decisions waiting for you.'); return; }
   if (!id) items.forEach(({ message: m }, index) => io.say(
-    (index + 1) + '. @' + m.from.user + ' · ' + m.id + '\n' + quote(m.body.replace(/\s+/g, ' ').slice(0, 100))));
+    (index + 1) + '. @' + m.from.user + ' · ' + m.id + (m.decisionExpiresAt ? ' · expires ' + label(m.decisionExpiresAt) : '') +
+    '\n' + quote(m.body.replace(/\s+/g, ' ').slice(0, 100))));
   const choice = id ? items[0] : numbered(items, await io.ask('Decision number (Enter to exit) '));
   if (!choice) return;
   const { message, proof } = choice;
   io.say('Decision requested by ' + label(message.from.name) + ' · ' + message.id);
+  if (message.decisionExpiresAt) io.say('Expires ' + label(message.decisionExpiresAt));
   io.say(quote(message.body));
-  const answer = await io.ask('Your answer (Enter to leave pending) ');
+  const canDecline = message.decisionStatus === 'pending';
+  const answer = await io.ask('Your answer (' + (canDecline ? '/decline to decline, ' : '') + 'Enter to leave pending) ');
   if (!answer.trim()) return;
+  if (answer.trim() === '/decline') {
+    if (!canDecline) throw new Error('Update the hub to decline a decision.');
+    io.say('Close this request? @' + message.from.user + ' will receive only “' + DECISION_DECLINE_TEXT + '”');
+    if (!await confirm(io, 'DECLINE')) return;
+    await desk.decline(message.id, proof);
+    io.say('Declined the request from @' + message.from.user + '.');
+    return;
+  }
   io.say('Send only these words to @' + message.from.user + '? This does not approve work.');
   io.say(quote(answer));
   if (!await confirm(io, 'SEND')) return;

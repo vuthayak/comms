@@ -93,7 +93,7 @@ export class Panels {
   private readonly browser: string;
   private senderId?: string;
   private nextHeartbeat = 0;
-  private conversation?: { form: HTMLFormElement; id: string; lastSeq: number; load: () => Promise<void> };
+  private conversation?: { form: HTMLFormElement; id: string; lastSeq: number; decisionStatus?: Message['decisionStatus']; load: () => Promise<void> };
 
   constructor(workspace: Workspace) {
     this.workspace = workspace;
@@ -488,13 +488,14 @@ export class Panels {
     });
   }
 
-  // The listing already receives recent messages. Only reload a thread if a
-  // new message belongs to it. Keep the API's per-user visibility rules.
+  // The listing already receives recent messages. Expiration changes the
+  // original decision without sending another message.
   syncConversation(recent: Message[]) {
     const open = this.conversation;
     if (!open) return;
     if (!open.form.isConnected) this.conversation = undefined;
-    else if (recent.some(m => m.thread === open.id && m.seq > open.lastSeq)) void open.load();
+    else if (recent.some(m => m.thread === open.id && (m.seq > open.lastSeq ||
+      (m.kind === 'decision' && m.decisionStatus !== open.decisionStatus)))) void open.load();
   }
 
   async thread(message: Message) {
@@ -516,14 +517,24 @@ export class Panels {
         if (first) list.replaceChildren();
         const ids: string[] = [];
         for (const m of messages) {
-          if (m.seq <= open.lastSeq) continue;
+          const decision = m.kind === 'decision';
+          const update = m.seq <= open.lastSeq;
+          if (update && (!decision || m.decisionStatus === open.decisionStatus)) continue;
+          const waiting = decision && (!m.decisionStatus || m.decisionStatus === 'pending');
           const item = el('article', m.id === message.id ? 'selected' : '',
             el('div', 'thread-heading', el('strong', '', m.from.name), icon(ArrowRight, 15),
               el('span', '', recipient(m, this.workspace.sessions)), kindLabels(m)),
             el('p', 'body', m.body),
             el('div', 'thread-meta', stamp(m.createdAt),
-              user && m.kind === 'decision' && m.from.user !== user.name && el('small', '', 'Answer personally with comms decide or in the local app under Routing → Decisions.'),
+              waiting && m.decisionExpiresAt && el('small', '', 'Expires ' + stamp(m.decisionExpiresAt)),
+              user && waiting && m.from.user !== user.name && el('small', '', 'Answer or decline with comms decide or in the local app under Routing → Decisions.'),
               user && m.kind !== 'decision' && m.from.id !== this.senderId && !isHubNotice(m) && button('Reply', () => this.compose(undefined, m), 'quiet', Mail)));
+          if (decision) open.decisionStatus = m.decisionStatus;
+          if (update) {
+            // A decision always starts its own thread.
+            list.firstElementChild?.replaceWith(item);
+            continue;
+          }
           list.append(item);
           open.lastSeq = m.seq;
           ids.push(m.id);
@@ -542,7 +553,7 @@ export class Panels {
         pending = false;
       }
     };
-    const open = { form, id: message.thread, lastSeq: 0, load };
+    const open = { form, id: message.thread, lastSeq: 0, decisionStatus: undefined as Message['decisionStatus'], load };
     this.conversation = open;
     await load();
   }

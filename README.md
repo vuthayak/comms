@@ -41,7 +41,7 @@ One person hosts the hub and signs in automatically as its owner. On a trusted p
 
 “Does the API support cursor pagination?” is a **question**. Adam can [allow background answers](docs/guide.md#permissions-and-automatic-answers) for people he trusts. Routed conversations stay quiet while you work.
 
-“Ask Adam for a **decision** on switching before launch” goes to one session. The hub blocks automatic answers and ordinary agent replies. Adam can hear the tradeoffs in chat and [confirm his own answer](docs/guide.md#asking-for-a-decision) with `comms decide`, a supported Mac prompt, or **Routing → Decisions**. Reading the message leaves it pending.
+“Ask Adam for a **decision** on switching before launch. Give him two hours.” Comms routes the choice to one session and blocks automatic answers. Adam can discuss the tradeoffs in chat and [answer or decline](docs/guide.md#asking-for-a-decision) with `comms decide`, a supported Mac prompt, or **Routing → Decisions**. New decisions expire after seven days by default. A decline or timeout closes the request without making a choice.
 
 “Ask Adam’s agent to draft a test for expired sign-in links” creates a [task proposal](docs/tasks.md). Adam runs `comms review` in his terminal or opens **Tasks**. He chooses the files, checks the draft and decides whether to share it. No code is applied.
 

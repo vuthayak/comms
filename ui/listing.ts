@@ -100,7 +100,9 @@ export const isHubNotice = (m: Message) => m.from.user === '!hub';
 export function kindLabels(m: Message) {
   const extra = isHubNotice(m)
     ? el('span', 'kind auto', 'Hub notice')
+    : m.decisionDeclined ? el('span', 'kind', 'Declined')
     : m.decisionAnswer ? el('span', 'kind', 'Human decision')
+    : m.kind === 'decision' && m.decisionStatus ? el('span', 'kind', m.decisionStatus)
     : m.routed ? el('span', 'kind', 'Routed')
     : m.auto && el('span', 'kind auto', 'Automatic', el('span', 'visually-hidden', ': from a read-only copy; its owner has not seen it'));
   return el('span', 'inline', el('span', 'kind ' + m.kind, m.kind), extra);

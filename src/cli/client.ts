@@ -5,7 +5,7 @@ import { renderPeerMessage } from '../adapter.ts';
 import { questionAnswer } from '../answers.ts';
 import { HubClient } from '../client.ts';
 import { clientFromConfig, DEFAULT_URL, normalizeHubUrl, saveConfig } from '../config.ts';
-import { AudienceSchema, HandleSchema, LIMITS, MessageKindSchema, SendMessageRequestSchema, TellRequestSchema, WorkspaceNameSchema } from '../protocol.ts';
+import { AudienceSchema, DECISION_TTL, HandleSchema, LIMITS, MessageKindSchema, SendMessageRequestSchema, TellRequestSchema, WorkspaceNameSchema } from '../protocol.ts';
 import type { Audience, Session, SessionPolicyOverrides, Tell } from '../protocol.ts';
 import { CreateTaskRequestSchema, type Task } from '../protocol.ts';
 import { ownRequest, requestTask } from '../tasks/proposal.ts';
@@ -56,6 +56,23 @@ function integer(raw: string | undefined, name: string, min: number, max = Numbe
   return Number(raw);
 }
 
+/** Shared --expires syntax for invitations and decisions. Plain numbers are seconds. */
+export function duration(raw: string, max: number, min = 60): number {
+  const match = /^(\d+)([smhd]?)$/.exec(raw.trim());
+  const units: Record<string, number> = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
+  const seconds = match ? Number(match[1]) * units[match[2]!]! : NaN;
+  if (!Number.isSafeInteger(seconds) || seconds < min || seconds > max) {
+    throw new UsageError('--expires takes a duration from 1m to 30d, such as 30m, 24h or 7d.');
+  }
+  return seconds;
+}
+
+function decisionExpiry(kind?: string, expires?: string) {
+  if (expires === undefined) return {};
+  if (kind !== 'decision') throw new UsageError('Use --expires only with --kind decision.');
+  return { decisionTtlSeconds: duration(expires, DECISION_TTL.max, DECISION_TTL.min) };
+}
+
 export async function human(client: HubClient): Promise<Session> {
   const host = hostname();
   const machine = createHash('sha256').update(host).digest('hex').slice(0, 24);
@@ -70,7 +87,10 @@ async function messageBody(io: CliIo, parts: string[], stdin?: boolean): Promise
 }
 
 function tellLine(tell: Tell): string {
-  return [tell.id, '@' + tell.person, tell.kind, tell.status, tell.reason, tell.messageId].filter(Boolean).join('\t');
+  const waiting = tell.decisionStatus === 'pending' || tell.status === 'queued';
+  return [tell.id, '@' + tell.person, tell.kind, tell.status, tell.reason, tell.messageId, tell.decisionStatus,
+    tell.queueExpiresAt && tell.queueExpiresAt !== tell.decisionExpiresAt && 'queue expires ' + tell.queueExpiresAt,
+    waiting && tell.decisionExpiresAt && 'decision expires ' + tell.decisionExpiresAt].filter(Boolean).join('\t');
 }
 
 function checkTellId(id: string): void {
@@ -302,13 +322,14 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
   }
 
   if (command === 'tell') {
-    const { values, positionals } = parse(args, { kind: string, stdin: { type: 'boolean' }, 'request-id': string, json });
+    const { values, positionals } = parse(args, { kind: string, expires: string, stdin: { type: 'boolean' }, 'request-id': string, json });
+    const expiry = decisionExpiry(values.kind, values.expires);
     const person = positionals.shift();
     if (!person) throw new UsageError('Usage: comms tell <person> <body>');
     if (values.stdin) noExtra(positionals);
     const client = clientFromConfig();
     const body = await messageBody(io, positionals, values.stdin);
-    const request = TellRequestSchema.safeParse({ from: 's_pending', person, body, kind: values.kind, requestId: values['request-id'] });
+    const request = TellRequestSchema.safeParse({ from: 's_pending', person, body, kind: values.kind, requestId: values['request-id'], ...expiry });
     if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid tell.');
     const { id: from, user } = await human(client);
     if (values.kind === 'request' && !await ownRequest(client, user, { person })) {
@@ -323,7 +344,7 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
 
   if (command === 'send' || command === 'reply') {
     const { values, positionals } = parse(args, {
-      kind: string, 'reply-to': string, 'idempotency-key': string, to: string, stdin: { type: 'boolean' }, json,
+      kind: string, expires: string, 'reply-to': string, 'idempotency-key': string, to: string, stdin: { type: 'boolean' }, json,
     });
     if (command === 'reply' && values['reply-to']) throw new UsageError('Use comms reply <message-id> <body>.');
     const replyTo = command === 'reply' ? positionals.shift() : values['reply-to'];
@@ -333,6 +354,7 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     const to = values.to ?? (replyTo ? undefined : positionals.shift());
     if (!to && !replyTo) throw new UsageError('Usage: comms ' + command + ' <recipient> <body>');
     const kind = values.kind ?? (replyTo ? 'reply' : 'note');
+    const expiry = decisionExpiry(kind, values.expires);
     if (!MessageKindSchema.safeParse(kind).success || (kind === 'reply' && !replyTo)) {
       throw new UsageError('Use --kind note, question, decision or request. Replies need --reply-to <message-id>.');
     }
@@ -341,7 +363,7 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
     const client = clientFromConfig();
     const body = await messageBody(io, positionals, values.stdin);
     const request = SendMessageRequestSchema.safeParse({
-      from: 's_pending', to, body, replyTo, kind, idempotencyKey: values['idempotency-key'],
+      from: 's_pending', to, body, replyTo, kind, idempotencyKey: values['idempotency-key'], ...expiry,
     });
     if (!request.success) throw new UsageError(request.error.issues[0]?.message ?? 'Invalid message.');
     const sender = await human(client);
@@ -352,8 +374,11 @@ export async function clientCommand(command: string, args: string[], io: CliIo):
       return;
     }
     const result = await client.send({ ...request.data, from: sender.id });
+    const { decisionStatus, decisionExpiresAt } = result.message;
     output(values.json, result, ['Sent ' + result.message.id + ' from ' + sender.name + ' to ' +
-      result.recipients.map((r) => r.name + ' (' + r.status + ')').join(', ') + '.']);
+      result.recipients.map((r) => r.name + ' (' + r.status + ')').join(', ') + '.',
+      ...(decisionStatus ? ['Decision ' + decisionStatus +
+        (decisionStatus === 'pending' && decisionExpiresAt ? ' · expires ' + decisionExpiresAt : '')] : [])]);
     return;
   }
 

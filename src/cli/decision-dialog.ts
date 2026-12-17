@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { HubClient } from '../client.ts';
 import { requireConfig } from '../config.ts';
 import { Decisions } from '../decisions.ts';
-import { approvalGuard, quote } from './approval.ts';
+import { DECISION_DECLINE_TEXT, type Message } from '../protocol.ts';
+import { approvalGuard, label, quote } from './approval.ts';
 
 // Fixed script. All dynamic text is data on stdin, never executable code,
 // a command-line argument or an agent-supplied default. Return cancels.
@@ -17,24 +18,53 @@ const app = Application.currentApplication();
 app.includeStandardAdditions = true;
 const choice = app.displayDialog(input.text, {
   withTitle: "Comms · Personal decision",
-  buttons: ["Cancel", input.send], defaultButton: "Cancel", cancelButton: "Cancel",
-  defaultAnswer: "", givingUpAfter: 110
+  buttons: input.canDecline ? ["Cancel", "Decline…", input.send] : ["Cancel", input.send],
+  defaultButton: "Cancel", cancelButton: "Cancel", defaultAnswer: "", givingUpAfter: 90
 });
-JSON.stringify(!choice.gaveUp && choice.buttonReturned === input.send ? choice.textReturned : null);
+let result = null;
+if (!choice.gaveUp && choice.buttonReturned === input.send) {
+  result = { action: "answer", text: choice.textReturned };
+} else if (input.canDecline && !choice.gaveUp && choice.buttonReturned === "Decline…") {
+  const confirm = app.displayDialog(input.confirm, {
+    withTitle: "Comms · Decline decision?",
+    buttons: ["Cancel", "Decline"], defaultButton: "Cancel", cancelButton: "Cancel", givingUpAfter: 20
+  });
+  if (!confirm.gaveUp && confirm.buttonReturned === "Decline") result = { action: "decline" };
+}
+JSON.stringify(result);
 `;
 
-function typedAnswer(text: string, send: string, signal: AbortSignal) {
-  return new Promise<string | null>((resolve, reject) => {
-    const prompt = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', DIALOG],
+export function decisionPrompt(url: string, message: Message) {
+  const deadline = message.decisionExpiresAt ? '\nExpires ' + new Date(message.decisionExpiresAt).toLocaleString(undefined,
+    { dateStyle: 'medium', timeStyle: 'long' }) : '';
+  const context = label(url) + '\n' + label(message.from.name) + ' → ' + label(message.to) + deadline + '\n\n' + quote(message.body);
+  return { script: DIALOG, data: JSON.stringify({
+    text: context + '\n\nType your decision below. Only your text goes to the asking session. Leave out secrets.',
+    send: 'Send to @' + message.from.user,
+    // Older hubs support answering only.
+    canDecline: message.decisionStatus === 'pending',
+    confirm: context + '\n\nDecline this request? @' + message.from.user + ' will receive only “' + DECISION_DECLINE_TEXT + '”',
+  }) };
+}
+
+const response = z.union([
+  z.strictObject({ action: z.literal('answer'), text: z.string().refine(text => !!text.trim()) }),
+  z.strictObject({ action: z.literal('decline') }),
+]);
+
+function ask(url: string, message: Message, signal: AbortSignal) {
+  const { script, data } = decisionPrompt(url, message);
+  return new Promise<z.infer<typeof response> | null>((resolve, reject) => {
+    const prompt = execFile('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script],
       { signal, timeout: 115_000, maxBuffer: 100_000 }, (err, stdout) => {
         if (err) return resolve(null);
         try {
-          const value: unknown = JSON.parse(stdout);
-          resolve(typeof value === 'string' && value.trim() ? value : null);
+          const value = response.safeParse(JSON.parse(stdout));
+          resolve(value.success ? value.data : null);
         } catch { reject(new Error('Could not read the local response.')); }
       });
     prompt.stdin!.on('error', () => resolve(null));
-    prompt.stdin!.end(JSON.stringify({ text, send }));
+    prompt.stdin!.end(data);
   });
 }
 
@@ -58,16 +88,15 @@ export async function decisionDialog() {
     const { message, proof } = selected;
     if (message.from.id === session || message.body.length > 500 || message.body.split('\n').length > 7) return 1;
     const thread = await new HubClient(login).sessionThread(session, id);
-    if (!thread.some(m => m.id === id && m.kind === 'decision' && m.body === message.body && m.from.id === message.from.id)) return 1;
-    const answer = await typedAnswer(
-      login.url + '\n' + message.from.name + ' → ' + message.to + '\n\n' + quote(message.body) +
-        '\n\nType your decision below. Only your text goes to the asking session. Leave out secrets.',
-      'Send to @' + message.from.user, signal);
+    if (!thread.some(m => m.id === id && m.kind === 'decision' && m.body === message.body && m.from.id === message.from.id &&
+      (m.decisionStatus === undefined || m.decisionStatus === 'pending') && m.decisionExpiresAt === message.decisionExpiresAt)) return 1;
+    const answer = await ask(login.url, message, signal);
     if (!answer) return 1;
     const rechecked = once(process, 'message', { signal });
     process.send('ready');
     if ((await rechecked)[0] !== 'current') return 1;
-    await desk.answer(id, proof, answer);
+    if (answer.action === 'decline') await desk.decline(id, proof);
+    else await desk.answer(id, proof, answer.text);
     return 0;
   } catch { return 1; }
   finally { if (process.connected) process.disconnect(); }
