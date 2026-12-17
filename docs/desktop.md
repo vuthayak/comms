@@ -6,7 +6,7 @@ Codex or Cursor. The CLI uses the same logins and settings.
 
 ## Try the interface offline
 
-[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.3.0/comms-preview.html)
+[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.3.1/comms-preview.html)
 or run `npm run preview` in a source checkout with dependencies installed.
 Open `comms-preview.html` in a browser. Everything runs in memory in that
 file. It uses sample data, makes no network requests and leaves agent settings
@@ -62,8 +62,8 @@ The local controls send as your CLI identity. Check replies with
 routing under **Messages → Routing**. Both surfaces use your hub login
 and apply the same policy checks. The queue is loaded only when opened.
 
-For a personal choice, select **Decision** as the message type. On a build
-from this branch, **Expires after** sets the time allowed from the moment
+For a personal choice, select **Decision** as the message type.
+**Expires after** sets the time allowed from the moment
 you send it. The default is seven days. The routing receipt shows the
 delivery status and the outcome separately.
 
@@ -167,7 +167,7 @@ This writes `release/Comms.app` and `release/Comms-mac-<arch>.zip`.
 The test unpacks the archive, checks the signature, version and minimum
 macOS target, then runs the launcher in a disposable home. The launcher
 targets the same macOS version as its bundled runtime. The Apple silicon
-build for v0.3.0 targets macOS 13.5 and later.
+build for v0.3.1 targets macOS 13.5 and later.
 
 The app uses ad hoc signing. It has no Developer ID signature or Apple
 notarization, so macOS may block downloaded copies. Keep system security

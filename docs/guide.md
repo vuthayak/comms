@@ -25,15 +25,15 @@ dashboard, integrations and runtime dependencies. Bring your own Node.js
 following in an empty directory.
 
 ```sh
-gh release download v0.3.0 -R vuthayak/comms --pattern 'comms-0.3.0.tgz' --pattern SHA256SUMS
+gh release download v0.3.1 -R vuthayak/comms --pattern 'comms-0.3.1.tgz' --pattern SHA256SUMS
 ```
 
 Copy both files to the destination. Check the archive before installing it.
 On Linux, substitute `sha256sum -c -` for `shasum -a 256 -c -`.
 
 ```sh
-grep '  comms-0\.3\.0\.tgz$' SHA256SUMS | shasum -a 256 -c -
-npm install --global --offline ./comms-0.3.0.tgz
+grep '  comms-0\.3\.1\.tgz$' SHA256SUMS | shasum -a 256 -c -
+npm install --global --offline ./comms-0.3.1.tgz
 comms --version
 ```
 
@@ -384,7 +384,7 @@ choose **Expires after**. Agents can set `decisionTtlSeconds` on `tell` or
 `send_message`. Time spent waiting for a session counts. An unassigned
 request can wait at most seven days, even with a longer deadline.
 
-Decline and deadlines require a hub and clients newer than v0.3.0.
+Decline and deadlines require v0.3.1 or later on the hub and clients.
 Already delivered decisions keep their original open-ended lifetime.
 
 On an enrolled Mac with a saved login, ask your agent to open the decision
