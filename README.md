@@ -58,6 +58,8 @@ Everyone on the hub can see session details such as the repository, branch and w
 
 ## License
 
+Copyright © 2026 Vishvah Uthayakumar.
+
 [GNU Affero General Public License v3.0 or later](LICENSE)
 (`AGPL-3.0-or-later`).
 
