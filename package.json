@@ -2,6 +2,8 @@
   "name": "comms",
   "version": "0.3.1",
   "description": "A self-hosted hub that lets coding-agent sessions see and message each other.",
+  "license": "AGPL-3.0-or-later",
+  "author": "Vishvah Uthayakumar",
   "private": true,
   "repository": {
     "type": "git",

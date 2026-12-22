@@ -12,8 +12,11 @@ export function browserLicenses() {
   // motion-dom and motion-utils have the same notice as motion.
   const files = { '@fontsource-variable/dm-sans': 'LICENSE', lucide: 'LICENSE',
     motion: 'LICENSE.md', 'framer-motion': 'LICENSE.md', tslib: 'LICENSE.txt' };
-  return Object.entries(files).map(([name, file]) =>
-    readFileSync(join(dirname(require.resolve(name + '/package.json')), file), 'utf8')).join('\n\n');
+  return [
+    readFileSync(new URL('../../LICENSE', import.meta.url), 'utf8'),
+    ...Object.entries(files).map(([name, file]) =>
+      readFileSync(join(dirname(require.resolve(name + '/package.json')), file), 'utf8')),
+  ].join('\n\n');
 }
 
 export async function buildDashboard() {

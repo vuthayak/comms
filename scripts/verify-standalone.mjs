@@ -63,6 +63,7 @@ try {
       assert(response.ok && (await response.arrayBuffer()).byteLength > 0, path);
     }
   }
+  assert((await (await fetch(hub.url + '/licenses.txt')).text()).includes('GNU AFFERO GENERAL PUBLIC LICENSE'));
   json('service', 'login', 'on');
   assert.equal(status().login, true);
   json('service', 'login', 'off');

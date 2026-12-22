@@ -34,6 +34,7 @@ try {
   rmSync(icons, { recursive: true, force: true });
 }
 run(process.execPath, resolve(root, 'scripts/preview.mjs'), resources + '/preview.html');
+copyFileSync(resolve(root, 'LICENSE'), resources + '/LICENSE');
 // Replace by rename so rebuilding never modifies an active service's executable.
 const cli = resolve(root, 'release/comms-cli-' + process.pid);
 copyFileSync(resolve(root, 'release/comms'), cli);

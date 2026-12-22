@@ -74,6 +74,8 @@ async function verify(archive) {
     '--offline', '--no-audit', '--no-fund', '--no-update-notifier', archive],
   { cwd: work, env, stdio: 'inherit' });
   assert.equal(cli(['--version']), version);
+  const installed = join(prefix, process.platform === 'win32' ? 'node_modules' : 'lib/node_modules', name);
+  assert(readFileSync(join(installed, 'LICENSE'), 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE'), 'The archive is missing its license');
   const token = cli(['hub', 'user', 'add', 'tester']).split('\n').at(-1);
   cli(['hub', 'user', 'add', 'teammate']);
   const hub = spawn(bin, ['hub', 'serve', '--port', '0'], {
@@ -92,6 +94,7 @@ async function verify(archive) {
       assert.equal(res.status, 200, asset);
       assert((await res.arrayBuffer()).byteLength > 0, asset);
     }
+    assert((await (await fetch(url + '/licenses.txt')).text()).includes('GNU AFFERO GENERAL PUBLIC LICENSE'));
     cli(['login', '--url', url, '--token-stdin'], token);
     await verifyDesktop();
     await verifyDesktopChat({ cli, work, env, version });

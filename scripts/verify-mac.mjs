@@ -35,6 +35,7 @@ try {
   execFileSync('/usr/bin/ditto', ['-x', '-k', archive, dir]);
   execFileSync('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
   assert.equal(readFileSync(join(app, 'Contents/Resources/Comms.icns')).toString('ascii', 0, 4), 'icns');
+  assert(readFileSync(join(app, 'Contents/Resources/LICENSE'), 'utf8').includes('GNU AFFERO GENERAL PUBLIC LICENSE'));
   const plistPath = join(app, 'Contents/Info.plist');
   const field = name => execFileSync('/usr/bin/plutil', ['-extract', name, 'raw', '-o', '-', plistPath], { encoding: 'utf8' }).trim();
   assert.equal(field('CFBundleShortVersionString'), version);

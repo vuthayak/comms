@@ -55,3 +55,21 @@ Everyone on the hub can see session details such as the repository, branch and w
 - [Routing by name](docs/guide.md#sending-by-name) · [Session permissions](docs/guide.md#permissions-and-automatic-answers) · [Privacy](docs/guide.md#privacy)
 - [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Background service](docs/service.md)
 - [Build from source](docs/development.md) · [Hub API](docs/protocol.md)
+
+## License
+
+[GNU Affero General Public License v3.0 or later](LICENSE)
+(`AGPL-3.0-or-later`).
+
+You can use, modify and share comms, including commercially, if you follow the
+license. If you modify comms and let other people use that version over a
+network, you must offer them the corresponding source under the same license.
+There is no warranty.
+
+An open-source license protects the code, not the idea behind it. Someone can
+still build a different product using the same idea, or use comms in their own
+business. The license also does not give a modified version the right to use the
+comms name or logo as its own branding.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution terms,
+and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
