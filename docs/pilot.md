@@ -92,7 +92,15 @@ machine or run `comms ls` to check which sessions are online.
   install above is the same software and avoids that step.
 - **An agent doesn't mention comms.** Restart the agent after `comms init`,
   then check `comms doctor` for that agent. New sessions use the active
-  workspace; sessions already open keep the one they started with.
-- **A message waits for a session.** The recipient may have several sessions
-  or none online. Ask them to check `comms ls`, then pick a session with
-  `comms open --routing` or `comms pending`.
+  workspace; sessions already open keep the one they started with
+  ([how sessions appear](guide.md#how-sessions-appear)).
+- **A message waits in Routing.** The recipient may have several sessions
+  or none online. Ask them to check `comms ls`, then assign it with
+  `comms open --routing` or `comms pending`. See
+  [sending by name](guide.md#sending-by-name).
+- **`port 4477 is already in use; pass --port`.** Another program or hub
+  already holds the port. Start the hub on another one, such as
+  `comms hub serve --port 4480`. `comms create` picks a free port unless
+  you pass `--port <n>`, so a collision there means the port you named is
+  taken. On macOS or Linux, `lsof -i :4477` shows what holds it
+  ([running a hub by hand](guide.md#with-a-team)).

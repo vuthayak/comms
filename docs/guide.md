@@ -1,11 +1,12 @@
 # Using comms
 
-[Quick start](../README.md) · [One computer](#on-one-computer) · [Team setup](#with-a-team) · [Dashboard](#dashboard) · [Routing](#sending-by-name) · [Delivery](#how-a-message-reaches-an-agent) · [Permissions](#permissions-and-automatic-answers) · [Privacy](#privacy)
+[Quick start](../README.md) · [CLI reference](cli.md) · [One computer](#on-one-computer) · [Team setup](#with-a-team) · [Dashboard](#dashboard) · [Routing](#sending-by-name) · [Delivery](#how-a-message-reaches-an-agent) · [Permissions](#permissions-and-automatic-answers) · [Privacy](#privacy)
 
 A workspace has one hub. Each person runs their agents on their own
 computer and connects them to the hub with a personal login. A session
 can talk to another session on the same computer or on a teammate's machine.
-The hub host is the only machine other people need to reach.
+The hub host is the only machine other people need to reach. For a one-page
+command list, see the [CLI reference](cli.md).
 
 ```
  Ana's laptop                       the hub                      Ben's laptop
@@ -49,6 +50,44 @@ Upgrade the hub and all clients together before using decisions. Older
 clients can mislabel a decision or wake an agent for it. If Cursor already
 has the conversation hook, run `comms install cursor` again to register
 the updated tools.
+
+### Windows
+
+Windows is not supported or tested yet. The CLI has Windows code paths for
+the local hub and background service (named pipes), the browser opener and
+the tray helper, and the build skips `chmod` on Windows. CI runs on Linux
+only, so treat Windows as experimental.
+
+`scripts/install.sh` is a POSIX shell script and does not run in PowerShell.
+Comms.app is macOS only, and the current release has no Windows executable.
+Install the npm archive by hand with Node.js 24+ and npm in PowerShell:
+
+```powershell
+gh release download v0.3.1 -R vuthayak/comms --pattern 'comms-0.3.1.tgz' --pattern SHA256SUMS
+Get-FileHash .\comms-0.3.1.tgz -Algorithm SHA256
+npm install --global .\comms-0.3.1.tgz
+comms init
+comms doctor
+```
+
+Check that the hash matches the line for `comms-0.3.1.tgz` in `SHA256SUMS`
+(ignore case), then install. `--offline` works here too. `comms init` and
+`comms doctor` take the same flags as on macOS and Linux.
+
+What still needs checking on Windows:
+
+- **Agent hooks.** `comms install claude` and `comms install codex` write hook
+  commands with POSIX quoting, and the Codex installer validates its config
+  with an environment that omits Windows variables. Cursor has a Windows
+  quoting branch. None of these has been run on Windows.
+- **Login startup.** `comms service login on` writes `comms.service.cmd` to
+  your Startup folder. `COMMS_HOME` must stay inside your user folder for
+  the service to run ([service details](service.md#starting-at-login)).
+- **Tray helper.** It uses PowerShell and Windows Forms. The
+  [development notes](development.md#known-limits) say it still needs native
+  verification; use the CLI instead if it does not work.
+- **Decision dialog.** The system dialog for an agent-requested decision is
+  macOS only. Use `comms decide` in your terminal or the local controls.
 
 ## Set it up
 
