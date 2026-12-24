@@ -1,10 +1,8 @@
 # Contributor Covenant Code of Conduct
 
-<!-- OWNER: replace the enforcement contact below with an email address or a
-private reporting link before publishing this file. No address is invented
-here on purpose. -->
-
-**Enforcement contact:** `[OWNER TO FILL IN — email address or private reporting link]`
+**Enforcement contact:** Contact the maintainer via GitHub
+([@vuthayak](https://github.com/vuthayak)), or report privately as described in
+[SECURITY.md](SECURITY.md).
 
 ## Our Pledge
 
