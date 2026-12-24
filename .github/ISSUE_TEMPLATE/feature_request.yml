@@ -1,0 +1,49 @@
+name: Feature request
+description: Suggest an improvement or a new behaviour.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        comms tries to stay lightweight and quiet. Describe the problem first;
+        a small change that fits the existing CLI, hub or agent flow is easier
+        to agree on than a new subsystem.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and where does comms get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Suggested approach
+      description: What could change in the CLI, hub, dashboard or agent tools? Keep it rough if you like.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve it, or why the current behaviour isn't enough.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI
+        - Hub or dashboard
+        - Agent integrations (Claude Code, Codex, Cursor, Claude Chat)
+        - Desktop app
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and did not find this request already.
+          required: true

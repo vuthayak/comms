@@ -6,7 +6,7 @@ Codex or Cursor. The CLI uses the same logins and settings.
 
 ## Try the interface offline
 
-[Download the demo](https://github.com/vuthayak/comms/releases/download/v0.3.1/comms-preview.html)
+[Download the demo](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
 or run `npm run preview` in a source checkout with dependencies installed.
 Open `comms-preview.html` in a browser. Everything runs in memory in that
 file. It uses sample data, makes no network requests and leaves agent settings

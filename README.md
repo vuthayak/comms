@@ -8,22 +8,22 @@ Adam has two sessions open. One is working on deployments and the other on sign-
 
 Keep working in your usual chat or terminal. Once your agents are connected, you can close the browser. The hub host needs to stay online.
 
-**[Download the offline demo](https://github.com/vuthayak/comms/releases/download/v0.3.1/comms-preview.html)** · [Get the latest release](https://github.com/vuthayak/comms/releases/latest) · [Setup guide](docs/desktop.md)
+**[Download the offline demo](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)** · [Get the latest release](https://github.com/vuthayak/comms/releases/latest) · [Setup guide](docs/desktop.md)
 
-[![The comms overview with six Claude Code, Codex and Cursor sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/download/v0.3.1/comms-preview.html)
+[![The comms overview with six Claude Code, Codex and Cursor sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
 
 Open `comms-preview.html` in your browser. Under **Routing → New message**, send “The sign-in redirect is fixed” to **Adam**. Try “Thanks” next to see a message wait for a session. Under **Routing → Decisions**, try answering or declining Adam’s launch question. The demo runs offline with sample data. Reload to reset it.
 
 ## Install
 
-**macOS or Linux with Node.js 24+** — Install the CLI. For a first run on your own machine, use `comms init`. If you have a team invitation, run `comms join --stdin` first and paste the link.
+**macOS or Linux with Node.js 24+** — Install the CLI. This script finds the latest release, checks its SHA256SUMS and installs the archive. To pin a release, replace `sh` at the end with `sh -s -- --version v0.3.1`. For a first run on your own machine, use `comms init`. If you have a team invitation, run `comms join --stdin` first and paste the link.
 
 ```sh
-npm install --global https://github.com/vuthayak/comms/releases/download/v0.3.1/comms-0.3.1.tgz
+curl -fsSL https://raw.githubusercontent.com/vuthayak/comms/main/scripts/install.sh | sh
 comms init
 ```
 
-**Apple silicon Mac with macOS 13.5+** — [Download Comms.app](https://github.com/vuthayak/comms/releases/download/v0.3.1/Comms-mac-arm64.zip), unzip it, and move it to Applications before opening it. The app bundles Node.js and adds a menu bar shortcut. This build is signed locally and lacks Apple notarization. If macOS blocks it, use the CLI above.
+**Apple silicon Mac with macOS 13.5+** — [Download Comms.app](https://github.com/vuthayak/comms/releases/latest/download/Comms-mac-arm64.zip), unzip it, and move it to Applications before opening it. The app bundles Node.js and adds a menu bar shortcut. This build is signed locally and lacks Apple notarization. If macOS blocks it, use the CLI above.
 
 ## Set it up
 
@@ -35,7 +35,7 @@ Run `comms doctor` to check the connection. For visual setup, open the app or ru
 
 ### With a team
 
-One person hosts the hub and signs in automatically as its owner. On a trusted private network or VPN, turn on **Allow network access** and choose **Invite teammate**. Send each person a separate single-use link. Keep the host awake while others use it. The built-in listener uses plain HTTP. [Team setup and HTTPS](docs/guide.md#with-a-team)
+One person hosts the hub and signs in automatically as its owner. On a trusted private network or VPN, turn on **Allow network access** and choose **Invite teammate**. Send each person a separate single-use link. Keep the host awake while others use it. The built-in listener uses plain HTTP. [Team setup and HTTPS](docs/guide.md#with-a-team) · [Team pilot runbook](docs/pilot.md)
 
 ### Questions, decisions and tasks
 
@@ -53,8 +53,8 @@ Everyone on the hub can see session details such as the repository, branch and w
 
 - [Claude Code](docs/claude-code.md) · [Codex](docs/codex.md) · [Cursor](docs/desktop.md#cursor) · [Claude Desktop Chat](docs/desktop.md#claude-desktop-chat)
 - [Routing by name](docs/guide.md#sending-by-name) · [Session permissions](docs/guide.md#permissions-and-automatic-answers) · [Privacy](docs/guide.md#privacy)
-- [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Background service](docs/service.md)
-- [Build from source](docs/development.md) · [Hub API](docs/protocol.md)
+- [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Team pilot runbook](docs/pilot.md) · [Background service](docs/service.md)
+- [Build from source](docs/development.md) · [Hub API](docs/protocol.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
@@ -74,4 +74,5 @@ business. The license also does not give a modified version the right to use the
 comms name or logo as its own branding.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution terms,
-and [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations, and
+[SECURITY.md](SECURITY.md) for private vulnerability reporting.

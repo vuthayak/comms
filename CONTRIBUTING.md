@@ -64,3 +64,6 @@ Be constructive and respectful. Harassment, personal attacks, deliberate
 disruption and publishing another person's private information are not
 acceptable. Maintainers may edit or remove contributions and restrict
 participation when needed to keep the project usable for everyone.
+
+See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for the full expectations and
+how to report a problem privately.

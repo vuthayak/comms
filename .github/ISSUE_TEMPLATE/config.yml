@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/vuthayak/comms/security/advisories/new
+    about: Report security problems privately. Do not open a public issue.
+  - name: Setup and usage guide
+    url: https://github.com/vuthayak/comms/blob/main/docs/guide.md
+    about: Install, team setup, routing, permissions and troubleshooting.

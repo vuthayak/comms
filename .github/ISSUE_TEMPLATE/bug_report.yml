@@ -1,0 +1,70 @@
+name: Bug report
+description: Something didn't work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Remove access tokens, invite links, private
+        messages, repository paths and other personal data from logs and
+        screenshots before posting.
+
+        Found a security problem? Do not open a public issue. Follow
+        [SECURITY.md](https://github.com/vuthayak/comms/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: comms version
+      description: Output of `comms --version` on each machine involved.
+      placeholder: "0.3.1"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "macOS 15.2, Ubuntu 24.04, ..."
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent client and version
+      description: For example Claude Code, Codex or Cursor, and its version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the commands you ran and what you did in the agent chat.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Paste the error or relevant log lines, with secrets removed.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`comms doctor` output"
+      description: Run `comms doctor` on the machine with the problem and paste the output. It never prints tokens.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed access tokens, invite links, private messages and other personal data from this report.
+          required: true
+        - label: I am using the latest release or can reproduce on it.
+          required: true

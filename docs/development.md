@@ -72,8 +72,9 @@ CLI, the dashboard assets and a message exchange with the installed MCP
 server. On success it writes the archive and `SHA256SUMS` to `release/`.
 This command leaves your normal login, hub and agent settings untouched.
 
-Run `npm run package -- ./release/comms-0.3.1.tgz` to repeat the installation
-checks on an existing archive. Neither command publishes anything.
+Run `npm run package -- ./release/comms-$(node -p "require('./package.json').version").tgz`
+to repeat the installation checks on an existing archive. Neither command
+publishes anything.
 
 ## Integration coverage
 

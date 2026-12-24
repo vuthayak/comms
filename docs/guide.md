@@ -18,7 +18,7 @@ The hub host is the only machine other people need to reach.
 
 ## Install offline or upgrade
 
-Use the [regular installer](../README.md#install) or transfer the npm archive
+Use the [regular installer](../README.md#install), or transfer the npm archive
 and its checksum from another machine. The archive includes the hub, CLI,
 dashboard, integrations and runtime dependencies. Bring your own Node.js
 24 or newer and coding agents. On a machine with the GitHub CLI, run the
@@ -127,7 +127,8 @@ loopback address or when it matches the saved login.
 One person creates a hub and automatically signs in as its owner.
 Teammates join with invitations. The host must stay awake and reachable.
 Use a trusted private network or VPN. For untrusted networks, put the hub
-behind HTTPS before sharing any links.
+behind HTTPS before sharing any links. For a short step-by-step trial with
+3–4 people, see the [team pilot runbook](pilot.md).
 
 **1. The host creates a workspace.**
 
