@@ -89,6 +89,11 @@ export async function setup(command: 'init' | 'local', args: string[], io: CliIo
   if (positionals.length) throw new UsageError('Use comms init [--agents claude,codex,cursor,claude-desktop|none] [--share-work].');
   const selected = await selectAgents(io, values.agents);
   await connect(io, false, !!values['share-work']);
+  const current = loadConfig();
+  const local = localConfig();
+  if (local && current?.url === local.url && current.token === local.token) {
+    io.out('After a reboot, run comms local start to bring the local hub back.');
+  }
   const failed: Agent[] = [];
   for (const agent of selected) {
     try {
@@ -99,5 +104,5 @@ export async function setup(command: 'init' | 'local', args: string[], io: CliIo
     }
   }
   if (failed.length) throw new Error('Retry the remaining integrations with comms init --agents ' + failed.join(','));
-  io.out('Run comms ls to see your sessions.');
+  io.out('Restart your agents, then start a chat and ask "Use comms to show me who\'s online." Run comms doctor to check the setup.');
 }

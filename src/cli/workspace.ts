@@ -147,7 +147,7 @@ async function create(args: string[], io: CliIo): Promise<void> {
   emit(io, values.json, { ...report, user }, [
     'Created ' + name + ' as its owner, ' + user.name + '. It is now your active workspace.',
     ...hostedLines(report),
-    'Invite people with comms invite. Connect your agents with comms init.',
+    'Invite people with comms invite. Connect your agents with comms init, then run comms doctor to check the setup.',
   ]);
 }
 
@@ -229,6 +229,7 @@ async function invite(args: string[], io: CliIo): Promise<void> {
     'Shown only now. Send it privately; whoever has it can join once:',
     ...created.links.map((link) => '  ' + link),
     'They run: comms join --stdin, then paste the link.',
+    'After they join and run comms init, smoke test: ask your agent to send a teammate\'s agent a question and wait for the reply.',
     ...(created.localOnly
       ? ['This hub only listens on this machine, so the link works here only. Restart it with comms hub stop and comms hub start --network to invite others.']
       : created.links.some((link) => link.startsWith('http:'))
@@ -293,7 +294,7 @@ async function join(args: string[], io: CliIo): Promise<void> {
   envOverride(io);
   emit(io, values.json, { workspace: active, url, user: joined.user }, [
     'Joined ' + (active ?? url) + ' as ' + joined.user.name + '. It is now your active workspace.',
-    'Connect your agents with comms init. New agent sessions use this workspace.',
+    'Connect your agents with comms init. New agent sessions use this workspace. Run comms doctor to check the setup.',
   ]);
 }
 

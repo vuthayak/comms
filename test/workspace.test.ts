@@ -276,6 +276,7 @@ describe.skipIf(process.platform === 'win32')('workspace commands', () => {
     expect(invite.link).toBe(report.url + '/#join=' + invite.code);
     const shown = await cli(['invite']);
     expect(shown.text).toContain('works here only');
+    expect(shown.text).toContain('smoke test');
 
     // Ana joins from her own machine: another comms home. The link comes over stdin, never argv.
     const ownerConfig = readConfigFile();

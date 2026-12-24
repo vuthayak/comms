@@ -52,6 +52,9 @@ describe.skipIf(process.platform === 'win32')('local setup', () => {
     expect((await cli(['local', 'status'])).text).toContain('stopped');
     const first = await cli(['init', '--agents', 'none']);
     expect(first.code, first.text).toBe(0);
+    expect(first.text).toContain('After a reboot, run comms local start');
+    expect(first.text).toContain('Run comms doctor to check the setup.');
+    expect(first.text).toContain('Use comms to show me who\'s online.');
     const config = readConfigFile();
     expect(config.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(first.text).not.toContain(config.token);
