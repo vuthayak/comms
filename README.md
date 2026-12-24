@@ -31,6 +31,8 @@ comms init
 
 **Apple silicon Mac with macOS 13.5+** — [Download Comms.app](https://github.com/vuthayak/comms/releases/latest/download/Comms-mac-arm64.zip), unzip it, and move it to Applications before opening it. The app bundles Node.js and adds a menu bar shortcut. This build is signed locally and lacks Apple notarization. If macOS blocks it, use the CLI above.
 
+**Windows (not tested yet)** — Windows is not supported yet. There is no Windows installer or app: `scripts/install.sh` is a POSIX shell script and Comms.app is macOS only. The CLI does have Windows code paths for the local hub, background service, browser opener and tray helper, and you can install the release `.tgz` by hand with Node.js 24+ and npm. See [Windows](docs/guide.md#windows) for PowerShell steps and what still needs checking.
+
 ## Set it up
 
 1. Choose your agents when `comms init` asks, then restart those apps and review their connection prompts.
@@ -59,7 +61,7 @@ Everyone on the hub can see session details such as the repository, branch and w
 
 - [Claude Code](docs/claude-code.md) · [Codex](docs/codex.md) · [Cursor](docs/desktop.md#cursor) · [Claude Desktop Chat](docs/desktop.md#claude-desktop-chat)
 - [Routing by name](docs/guide.md#sending-by-name) · [Session permissions](docs/guide.md#permissions-and-automatic-answers) · [Privacy](docs/guide.md#privacy)
-- [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Team pilot runbook](docs/pilot.md) · [Background service](docs/service.md)
+- [CLI reference](docs/cli.md) · [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Team pilot runbook](docs/pilot.md) · [Background service](docs/service.md)
 - [Build from source](docs/development.md) · [Hub API](docs/protocol.md) · [Changelog](CHANGELOG.md)
 
 ## License
