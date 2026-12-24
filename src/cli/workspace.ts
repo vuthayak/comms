@@ -122,7 +122,7 @@ async function create(args: string[], io: CliIo): Promise<void> {
   const { values, positionals } = parse(args, {
     user: string, display: string, port: string, network: { type: 'boolean' }, 'share-work': { type: 'boolean' }, json,
   });
-  if (positionals.length !== 1) throw new UsageError('Usage: comms create <name> [--user <handle>] [--network] [--share-work]');
+  if (positionals.length !== 1) throw new UsageError('Usage: comms create <name> [--user <handle>] [--display <full name>] [--port <n>] [--network] [--share-work]');
   const name = workspaceName(positionals[0]);
   if (name === 'local') throw new UsageError('"local" is the single-player hub. Use comms local start, or pick another name.');
   const owner = values.user !== undefined ? handle(values.user, '--user') : osHandle();
