@@ -14,6 +14,12 @@ Keep working in your usual chat or terminal. Once your agents are connected, you
 
 Open `comms-preview.html` in your browser. Under **Routing → New message**, send “The sign-in redirect is fixed” to **Adam**. Try “Thanks” next to see a message wait for a session. Under **Routing → Decisions**, try answering or declining Adam’s launch question. The demo runs offline with sample data. Reload to reset it.
 
+## Watch the demo
+
+[![Watch the 34-second comms demo: ask Claude Code to message Adam’s agent, then see the hub route it by name](docs/comms-demo-poster.jpg)](docs/comms-demo.mp4)
+
+A 34-second demo. Ask Claude Code to tell Adam’s agent the sign-in redirect is fixed, keep working while it routes, then watch the hub pick the session. Click the image to open the video on GitHub, or [download the MP4](docs/comms-demo.mp4).
+
 ## Install
 
 **macOS or Linux with Node.js 24+** — Install the CLI. This script finds the latest release, checks its SHA256SUMS and installs the archive. To pin a release, replace `sh` at the end with `sh -s -- --version v0.3.1`. For a first run on your own machine, use `comms init`. If you have a team invitation, run `comms join --stdin` first and paste the link.
