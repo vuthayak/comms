@@ -30,7 +30,7 @@ body:
     id: agent
     attributes:
       label: Agent client and version
-      description: For example Claude Code, Codex or Cursor, and its version.
+      description: For example Claude Code, Codex, Antigravity or Cursor, and its version.
     validations:
       required: true
   - type: textarea

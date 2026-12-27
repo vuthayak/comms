@@ -34,7 +34,7 @@ body:
       options:
         - CLI
         - Hub or dashboard
-        - Agent integrations (Claude Code, Codex, Cursor, Claude Chat)
+        - Agent integrations (Claude Code, Codex, Antigravity, Cursor, Claude Desktop Chat)
         - Desktop app
         - Documentation
         - Not sure
