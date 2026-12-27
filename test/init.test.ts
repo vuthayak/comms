@@ -169,6 +169,17 @@ describe.skipIf(process.platform === 'win32')('local setup', () => {
   });
 });
 
+it('fails the workspace check when no workspace is configured', async () => {
+  const result = await cli(['doctor', '--json']);
+  const report = JSON.parse(result.text);
+  expect(result.code, result.text).toBe(1);
+  expect(report.ok).toBe(false);
+  expect(report.checks.find((check: { id: string }) => check.id === 'workspace')).toMatchObject({
+    status: 'fail',
+    fix: 'comms init, comms create <name> or comms join <invite>',
+  });
+});
+
 it('detects desktop-only coding apps, requires a verified bundled Codex and leaves Chat opt-in', () => {
   const apps = join(home, 'Applications');
   const claude = join(apps, 'Claude.app', 'Contents');
