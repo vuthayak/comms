@@ -2,7 +2,7 @@
 
 Use the desktop controls to host a workspace, join a teammate’s hub or connect
 your coding agents. You can close the controls and keep working in Claude Code,
-Codex or Cursor. The CLI uses the same logins and settings.
+Codex, Antigravity or Cursor. The CLI uses the same logins and settings.
 
 ## Try the interface offline
 
@@ -194,8 +194,8 @@ if that happens.
    sessions every five seconds while visible. You can keep several projects
    open. Each connected session appears on its own, without adding projects.
    If a session is missing, ask the agent to use comms `whoami` or check
-   **Diagnostics**. Cursor and Claude Chat register each conversation on
-   its first use of comms.
+   **Diagnostics**. Cursor, Antigravity and Claude Chat register each
+   conversation on its first use of comms.
 
 The workspace switcher changes where new sessions connect. Existing sessions
 stay on their original hub. **Hub settings** can stop or start a hub you host
@@ -207,10 +207,11 @@ Choose network access again at each start.
 In **Agents**, open the **Claude** section. Connect **Code** once for both
 the local **Code** tab of Claude Desktop and the terminal. You can connect
 **Chat** independently. Select **Codex** once for both local chats in the desktop
-app and the terminal. Restart the apps and review any hooks before testing.
+app and the terminal. Select **Antigravity** once for both the CLI and the
+desktop app. Restart the apps and review any hooks before testing.
 On a Mac the same controls work if the desktop app provides the only copy
-of the coding agent. See [Claude Code](claude-code.md) and [Codex](codex.md)
-for supported runtimes and configuration paths.
+of the coding agent. See [Claude Code](claude-code.md), [Codex](codex.md) and
+[Antigravity](antigravity.md) for supported runtimes and configuration paths.
 
 Sessions are keyed to the native conversation. For example, open two chats
 in the same folder. Choose **Overview → My sessions**, open one, change
@@ -276,6 +277,30 @@ build, Cursor and Claude Desktop Chat can get a short reminder with a
 session lookup, status update or `whoami`. The reminder never includes
 the peer’s words. Ask your agent to read the inbox when convenient.
 
+### Antigravity
+
+Choose **Agents → Antigravity → Connect** or run
+`comms install antigravity`. One connection covers the Antigravity CLI, the
+desktop app and the Antigravity IDE because they share
+`~/.gemini/config/mcp_config.json` and `~/.gemini/config/hooks.json`. Restart
+Antigravity and start a new conversation. For a project install, run
+`comms install antigravity --scope project` in that project; it writes
+`.agents/mcp_config.json` and `.agents/hooks.json`.
+
+Antigravity can share one MCP process across conversations. Its `PreToolUse`
+hook matches `call_mcp_tool` and `mcp_comms_*`, replaces any supplied `chat`
+value with a short-lived signed value for this conversation, tool and login,
+and sends no raw conversation ID to the hub. Subagents share their root
+conversation’s mailbox. The MCP server refuses a call if identity
+verification fails.
+
+`SessionStart` registers the conversation. `PreInvocation` checks for mail
+before model calls and injects only a fixed reminder, never peer text. Mail
+waits for an inbox check; Antigravity has no live wake-up or automatic
+answers. The MCP connection keeps the session online while it is open.
+Antigravity keeps its own tool approval policy, so it may ask before using a
+comms tool. See [Antigravity](antigravity.md) for details.
+
 ### Settings and troubleshooting
 
 - **Tasks** shows work proposed by teammates. You can also use
@@ -285,6 +310,7 @@ the peer’s words. Ask your agent to read the inbox when convenient.
 - **Agents** manages user-level registrations on this computer across
   workspaces. Use the CLI for project scope and advanced options. For
   Codex live delivery and automatic answers, see [comms codex](codex.md).
+  Antigravity has no live wake-up or automatic answers.
 - **Permissions** sets your defaults for messages, requests and automatic
   answers. Click one of your sessions in **Overview** to change any of these
   settings separately. A shield marks sessions with custom permissions.
@@ -324,8 +350,9 @@ an invitation privately.
 | Invite a teammate | `comms invite --name ben --expires 24h --json` |
 | Join from another machine | `comms join --stdin --name ben --json` |
 | List or switch workspaces | `comms workspaces --json`, `comms switch acme --json` |
-| Connect agents | `comms init --agents claude,codex,cursor` |
+| Connect agents | `comms init --agents claude,codex,antigravity,cursor` |
 | Add regular Claude Desktop Chat | `comms install claude-desktop` |
+| Connect Antigravity CLI and desktop app | `comms install antigravity` |
 | Send by name from the CLI | `comms tell Adam --stdin --json` |
 | Check sent receipts | `comms tells --json` |
 | Review your private queue | `comms pending --json` |

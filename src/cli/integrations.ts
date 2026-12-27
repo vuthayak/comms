@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { ownExecutableEntry } from '../runtime.ts';
 import { CHAT_SERVER } from '../adapter.ts';
+import { antigravityHookPath, hasAntigravityHook } from '../adapters/antigravity/install.ts';
 import type { AgentName } from './agents.ts';
 import { claudeDesktopFile, hasCursorHook } from './stdio.ts';
 
@@ -54,6 +55,7 @@ function jsonServers(path: string, agent: string, name = 'comms'): DetectedState
   const { command, args } = (entry ?? {}) as { command?: unknown; args?: unknown };
   if (ownExecutableEntry(entry, agent)) {
     if (agent === 'cursor' && !hasCursorHook(dirname(path), process.execPath, process.execPath)) return 'needsHook';
+    if (agent === 'antigravity' && !hasAntigravityHook(dirname(path), process.execPath, process.execPath)) return 'needsHook';
     return 'ours';
   }
   if (!builtByComms(args, agent)) return 'other';
@@ -61,6 +63,11 @@ function jsonServers(path: string, agent: string, name = 'comms'): DetectedState
     if (typeof command !== 'string' || !Array.isArray(args) || typeof args[0] !== 'string' ||
       args.length !== 4 || args[1] !== 'mcp' || args[2] !== '--agent' || args[3] !== agent) return 'other';
     if (!hasCursorHook(dirname(path), args[0], command)) return 'needsHook';
+  }
+  if (agent === 'antigravity') {
+    if (typeof command !== 'string' || !Array.isArray(args) || typeof args[0] !== 'string' ||
+      args.length !== 4 || args[1] !== 'mcp' || args[2] !== '--agent' || args[3] !== agent) return 'other';
+    if (!hasAntigravityHook(dirname(path), command, antigravityHookPath(args[0]))) return 'needsHook';
   }
   return 'ours';
 }
@@ -106,11 +113,16 @@ export async function integrations(env: Env = process.env, cwd = process.cwd()):
   }
   const cursor: { scope: 'user' | 'project'; file: string }[] = [{ scope: 'user', file: join(home, '.cursor', 'mcp.json') }];
   if (project !== home) cursor.push({ scope: 'project', file: join(project, '.cursor', 'mcp.json') });
+  const antigravity: { scope: 'user' | 'project'; file: string }[] = [
+    { scope: 'user', file: join(home, '.gemini', 'config', 'mcp_config.json') },
+    { scope: 'project', file: join(project, '.agents', 'mcp_config.json') },
+  ];
   return {
     claude: check('claude', claudeScopes, (file) => jsonServers(file, 'claude-code')),
     'claude-desktop': check('claude-desktop', [{ scope: 'user', file: claudeDesktopFile(env) }],
       file => jsonServers(file, 'claude-desktop', CHAT_SERVER)),
     codex: check('codex', codex, codexToml),
+    antigravity: check('antigravity', antigravity, file => jsonServers(file, 'antigravity')),
     cursor: check('cursor', cursor, file => jsonServers(file, 'cursor')),
   };
 }

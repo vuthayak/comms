@@ -19,14 +19,16 @@
  */
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkInstallPath, installedArgs, ownExecutableEntry, standalone } from '../../runtime.ts';
+import { checkInstallPath, installedArgs, ownExecutableEntry, stableNodePath, standalone } from '../../runtime.ts';
 import { MCP_SERVER_NAME } from '../../adapter.ts';
 import { findClaude, quietClaudeEnv, type ClaudeExecutable } from './executable.ts';
 import { HOOK_EVENTS } from './hooks.ts';
+
+export { stableNodePath } from '../../runtime.ts';
 
 export interface ClaudeInstallOptions {
   scope?: 'user' | 'project';
@@ -65,30 +67,6 @@ export interface ClaudeInstallOptions {
   runClaude?: (args: string[], cwd: string) => Promise<{ code: number; output: string }>;
   /** Finds Claude Code when runClaude is not given. Default: findClaude. For tests. */
   locateClaude?: () => ClaudeExecutable | undefined;
-}
-
-/**
- * The node to put in the registered commands. The running binary's own path
- * often names an exact version (Homebrew, nvm) and breaks on the next
- * upgrade, so a PATH entry that resolves to the same binary is preferred.
- */
-export function stableNodePath(env: Record<string, string | undefined> = process.env): string {
-  let running: string;
-  try {
-    running = realpathSync(process.execPath);
-  } catch {
-    return process.execPath;
-  }
-  // A relative PATH entry would resolve against whatever directory Claude Code starts in.
-  for (const dir of (env.PATH ?? '').split(delimiter).filter((d) => d && isAbsolute(d))) {
-    const candidate = join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
-    try {
-      if (realpathSync(candidate) === running) return candidate;
-    } catch {
-      // Not there; try the next directory.
-    }
-  }
-  return process.execPath;
 }
 
 /** Marks a hook command as ours, so it can be found again. */

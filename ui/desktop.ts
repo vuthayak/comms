@@ -466,7 +466,8 @@ export async function showDesktop(request: RequestAction, examples?: Examples, i
         const label = install ? (needsHook ? 'Update' : 'Connect') : 'Disconnect';
         const action = () => panel(label + ' ' + title + '?', [
           el('p', '', !install ? 'Remove this connection from your settings. Existing sessions can stay connected until they close.' :
-            agent === 'cursor' ? 'Install the comms server and a local hook that identifies the chat on comms tool calls. Restart Cursor afterward.' :
+            agent === 'cursor' || agent === 'antigravity'
+              ? 'Install the comms server and local hooks that identify the chat on comms tool calls. Restart ' + title + ' afterward.' :
             'Register comms for your user account on this computer.' + (agent === 'claude-desktop' ? '' : ' This also adds comms hooks.') + ' Existing tool approval choices stay unchanged.'),
           el('p', 'description', description),
         ], { submit: { label, destructive: !install,
@@ -484,6 +485,7 @@ export async function showDesktop(request: RequestAction, examples?: Examples, i
       integration('claude-desktop', 'Claude Chat', 'Optional. Use comms in the desktop Chat tab. Restart Claude after connecting.', 'Chat'));
     return el('div', '', heading('Agents', 'Choose the integrations on this computer. They apply across workspaces.'),
       box(claude,
+        integration('antigravity', 'Antigravity', 'CLI and desktop app. One connection covers both. Restart Antigravity after connecting.'),
         integration('codex', 'Codex', 'Local chats in the desktop app and terminal. Use comms codex for live delivery and automatic answers.'),
         integration('cursor', 'Cursor', 'Enable comms in Customize → MCPs. Each chat opens its own inbox on first use.')),
       el('div', 'desk-tools', el('h2', '', 'After connecting')),

@@ -11,11 +11,13 @@ All notable changes to comms are recorded here. The format follows
 - GitHub Actions CI for typecheck and tests on Node.js 24, with a manual browser test job.
 - `scripts/install.sh`, which resolves the latest release, verifies its checksum and installs the CLI. Pin a release with `--version <tag>`.
 - A short [team pilot runbook](docs/pilot.md), issue and pull request templates, and a code of conduct.
+- Google Antigravity support for the CLI and desktop app through the shared `~/.gemini/config/mcp_config.json` and `hooks.json`, with per-chat signed identity and inbox reminders.
 
 ### Changed
 
 - README and desktop guide links point at the latest release instead of hard-coding a version.
 - Post-init output points to `comms doctor` and a first chat. `comms invite` adds a smoke-test hint.
+- Codex docs call out the ChatGPT desktop app's Codex surface, which shares the existing Codex configuration and hooks.
 
 ## [0.3.1] - 2026-12-17
 

@@ -58,6 +58,12 @@ export interface AgentAdapter {
   /** A client hook matches these names and supplies a private, per-call chat argument. */
   readonly toolPrefix?: string;
 
+  /**
+   * A client hook supplies a signed per-call chat argument, but the host keeps
+   * the MCP server's own tool names (no namespace prefix).
+   */
+  readonly injectedChat?: boolean;
+
   /** On chat hosts without a native conversation ID, issue a private handle
    * for the agent to retain in this conversation and pass on each tool call. */
   openChat?(): string;

@@ -1,5 +1,5 @@
 /** Pack the CLI, then exercise only the installed copy with an empty npm cache. */
-import { verifyCursor, verifyDesktopChat } from './check-agents.mjs';
+import { verifyAntigravity, verifyCursor, verifyDesktopChat } from './check-agents.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -98,6 +98,7 @@ async function verify(archive) {
     cli(['login', '--url', url, '--token-stdin'], token);
     await verifyDesktop();
     await verifyDesktopChat({ cli, work, env, version });
+    await verifyAntigravity({ cli, work, env, version });
     const agent = new Client({ name: 'package-test', version });
     try {
       await agent.connect(new StdioClientTransport({

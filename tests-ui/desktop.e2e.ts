@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -532,6 +532,60 @@ test('connects Claude Chat from Agents and edits just one of two inboxes on its 
     expect(registration()).toBeUndefined();
   } finally {
     await chat.close();
+    child.kill('SIGTERM');
+    await exited;
+    await app.close();
+  }
+});
+
+test('connects Antigravity from Agents and runs its installed hook and MCP server', async ({ page }) => {
+  const app = await agentFixture();
+  const { home } = app;
+  const env = { ...app.env };
+  const cli = resolve('dist/cli/main.js');
+  const child = spawn(process.execPath, [cli, 'desktop', '--no-open'], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = new Promise<void>(done => child.once('exit', () => done()));
+  const agent = new Client({ name: 'antigravity', version: 'test' });
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (line.startsWith('http://127.0.0.1:')) { await page.goto(line); break; }
+    }
+    await btn(page, 'Agents').click();
+    const row = page.locator('.item').filter({ hasText: 'Antigravity' });
+    await row.getByRole('button', { name: 'Connect', exact: true }).click();
+    await action(page, 'Connect').click();
+    await expect(row.getByRole('button', { name: 'Disconnect' })).toBeVisible();
+    const configDir = join(home, '.gemini', 'config');
+    const mcpPath = join(configDir, 'mcp_config.json');
+    const hooksPath = join(configDir, 'hooks.json');
+    const registration = () => JSON.parse(readFileSync(mcpPath, 'utf8')).mcpServers.comms;
+    const hooks = () => JSON.parse(readFileSync(hooksPath, 'utf8')).hooks.comms;
+    const server = registration();
+    expect(JSON.stringify(server)).not.toContain(env.COMMS_TOKEN);
+    expect(server.args).toEqual(expect.arrayContaining(['mcp', '--agent', 'antigravity']));
+    expect(hooks().PreToolUse[0].matcher).toBe('call_mcp_tool|mcp_comms_.*');
+    await agent.connect(new StdioClientTransport({ command: server.command, args: server.args, cwd: home, env }));
+    const command = hooks().PreToolUse[0].hooks[0].command;
+    const hookInput = JSON.stringify({
+      hookEventName: 'PreToolUse', conversationId: 'native-chat', rootConversationId: 'native-chat',
+      toolCall: { name: 'call_mcp_tool', args: { ServerName: 'comms', ToolName: 'whoami', Arguments: { chat: 'supplied' } } },
+    });
+    const output = execSync(command, { input: hookInput, env, encoding: 'utf8' });
+    const args = JSON.parse(output).overwrite.Arguments;
+    expect(args.chat).not.toBe('supplied');
+    const result = await agent.callTool({ name: 'whoami', arguments: args });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    expect((result.structuredContent as { session: { agent: string } }).session.agent).toBe('antigravity');
+    expect((await app.client.listSessions({ user: 'ann' }))).toMatchObject([{ agent: 'antigravity' }]);
+    await btn(page, 'Agents').click();
+    await row.getByRole('button', { name: 'Disconnect' }).click();
+    await action(page, 'Disconnect').click();
+    await expect(row.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
+    const read = (path: string) => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    expect(read(mcpPath).mcpServers?.comms).toBeUndefined();
+    expect(read(hooksPath).hooks?.comms).toBeUndefined();
+  } finally {
+    await agent.close();
     child.kill('SIGTERM');
     await exited;
     await app.close();

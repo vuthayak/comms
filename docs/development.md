@@ -44,7 +44,7 @@ An agent installer can still write to that agent’s normal settings.
 | `src/client.ts` | Typed client for the hub. Used by the CLI, desktop manager and agents. |
 | `src/mcp/` | The MCP server every agent loads. |
 | `src/adapter.ts` | What differs per agent: how to identify its session and how to deliver to it. |
-| `src/adapters/` | Claude Code, Claude Chat, Codex and Cursor adapters and hooks. |
+| `src/adapters/` | Claude Code, Claude Chat, Codex, Antigravity and Cursor adapters and hooks. |
 | `src/cli/` | The `comms` command, background service, desktop controls and tray. |
 | `mac/` | Swift launcher and app icon. |
 | `scripts/` | Offline preview, packaging and release checks. |
@@ -82,7 +82,8 @@ The standard suite runs against disposable hubs and temporary homes.
 On supported installations, it exercises the real Codex app server with a
 loopback model fixture. The [Claude Code tests](claude-code.md) also offer
 a local integration run with both the terminal and the Mac desktop engine.
-See [Codex](codex.md) for live delivery and automatic-answer testing.
+See [Codex](codex.md) for live delivery and automatic-answer testing and
+[Antigravity](antigravity.md) for its hook and installer tests.
 
 After building, run `COMMS_TEST_REAL_CLAUDE=1 npm test -- test/ambient-native.test.ts`
 to exercise a named question between the installed Codex and Claude Code
@@ -133,7 +134,8 @@ draft prompt. It does not measure answer quality.
 ## Known limits
 
 - Idle Claude Code needs channels for live push. Ordinary hooks check at
-  natural points in a turn. Cursor and Claude Chat check mail on demand.
+  natural points in a turn. Antigravity, Cursor and Claude Chat check mail
+  on demand.
 - Each workspace has one hub with a single SQLite database. There is no
   clustering or private group membership. Each session can have its own
   [message permissions](guide.md#permissions-and-automatic-answers).

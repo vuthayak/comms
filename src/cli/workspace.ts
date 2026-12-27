@@ -377,8 +377,12 @@ interface Check {
 function agentCheck(agent: AgentName, found: Integration): Check {
   const id = 'agent.' + agent;
   const fix = 'comms install ' + agent;
-  if (found.needsHook) return { id, status: 'warn', message: 'Cursor needs the per-chat identity hook.',
-    fix: fix + (found.scope === 'project' ? ' --scope project' : '') };
+  if (found.needsHook) {
+    const message = agent === 'cursor' ? 'Cursor needs the per-chat identity hook.'
+      : agent === 'antigravity' ? 'Antigravity needs its per-chat identity hook.'
+        : agent + ' needs its per-chat identity hook.';
+    return { id, status: 'warn', message, fix: fix + (found.scope === 'project' ? ' --scope project' : '') };
+  }
   if (found.state === 'ours') return { id, status: 'ok', message: agent + ' is connected (' + found.scope + ' scope).' };
   if (found.state === 'none') return { id, status: 'warn', message: agent + ' is not connected.', fix };
   if (found.state === 'other') {

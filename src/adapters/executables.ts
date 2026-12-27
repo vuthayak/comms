@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
 function executable(path: string): boolean {
   try {
@@ -20,6 +20,34 @@ export function onPath(name: string, path = process.env.PATH ?? ''): string | un
 
 export function macApplications(): string[] {
   return process.platform === 'darwin' ? ['/Applications', join(homedir(), 'Applications')] : [];
+}
+
+/** Antigravity CLI or desktop app is installed on this computer. */
+export function antigravityInstalled(
+  roots = macApplications(),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (onPath('agy', env.PATH ?? '') || onPath('antigravity-app', env.PATH ?? '')) return true;
+  const home = env.HOME || homedir();
+  if (process.platform === 'darwin') {
+    return roots.some((root) => ['Antigravity.app', 'Google Antigravity.app', 'Antigravity IDE.app']
+      .some((app) => existsSync(join(root, app, 'Contents', 'Info.plist'))));
+  }
+  if (process.platform === 'win32') {
+    // Tests and sandboxed homes set HOME. Do not read the real user's app folder then.
+    const sandboxed = !!env.HOME && resolve(env.HOME) !== resolve(homedir());
+    const local = !sandboxed && env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA)
+      ? env.LOCALAPPDATA : join(home, 'AppData', 'Local');
+    return [
+      join('Programs', 'Antigravity', 'Antigravity.exe'),
+      join('Programs', 'Google Antigravity', 'Antigravity.exe'),
+      join('Programs', 'antigravity', 'Antigravity.exe'),
+      join('Antigravity', 'Antigravity.exe'),
+      join('agy', 'bin', 'agy.exe'),
+    ].some((path) => existsSync(join(local, path)));
+  }
+  return existsSync(join(home, '.local', 'share', 'applications', 'antigravity-app.desktop')) ||
+    existsSync('/usr/share/applications/antigravity-app.desktop');
 }
 
 /** The desktop fallback can live under ~/Applications. Check the binary

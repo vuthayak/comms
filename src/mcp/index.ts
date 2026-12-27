@@ -45,6 +45,7 @@ export async function startMcp(options: McpOptions, transport: Transport = new S
   const experimental = adapter.experimentalCapabilities?.();
   const chat = adapter.openChat;
   const prefix = adapter.toolPrefix ?? '';
+  const injectedChat = adapter.injectedChat === true;
   const skipProject = !!chat || options.externalWork;
   const server = new McpServer({ name: chat ? CHAT_SERVER : MCP_SERVER_NAME, version: VERSION }, {
     capabilities: { ...(chat && { tools: {} }), ...(experimental && { experimental }) },
@@ -165,7 +166,7 @@ export async function startMcp(options: McpOptions, transport: Transport = new S
     const box = await getMailbox(meta);
     refreshWork(box);
     return box;
-  }, chat, prefix, options.decisionLogin);
+  }, { openChat: chat, prefix, injectedChat, decisionLogin: options.decisionLogin });
   if (!chat) addTools();
   const workTimer = setInterval(() => { if (current) refreshWork(current); }, WORK_INTERVAL_MS);
   workTimer.unref();

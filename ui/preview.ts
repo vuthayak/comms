@@ -30,7 +30,8 @@ function make(name: string, user: string, hosted: boolean, network: boolean, sha
     online: true, stopped: false, addresses: [], invites: [], checks: [],
     device: { shareWork: true, autoAnswer: true, env: {} }, agents: {
       'claude-desktop': { state: 'none', scope: null },
-      claude: { state: 'ours', scope: 'user' }, codex: { state: 'ours', scope: 'user' }, cursor: { state: 'ours', scope: 'user' },
+      claude: { state: 'ours', scope: 'user' }, codex: { state: 'ours', scope: 'user' },
+      antigravity: { state: 'ours', scope: 'user' }, cursor: { state: 'ours', scope: 'user' },
     },
     policy: { receiveFrom: '*', receiveRequestsFrom: '*', autoAnswer: { enabled: false, from: [] } }, overrides: {},
   };

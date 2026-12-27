@@ -482,7 +482,7 @@ test('the connect panel covers every agent and the setup check', async ({ page, 
   const claude = dialog.locator('section.connect-family');
   await expect(claude.getByText('Claude', { exact: true })).toHaveCount(1);
   await expect(claude.locator('code')).toHaveText(['comms install claude', 'comms install claude-desktop']);
-  for (const command of ['comms init', 'comms install claude', 'comms install codex', 'comms install cursor', 'comms install claude-desktop', 'comms doctor']) {
+  for (const command of ['comms init', 'comms install claude', 'comms install codex', 'comms install antigravity', 'comms install cursor', 'comms install claude-desktop', 'comms doctor']) {
     await expect(dialog.locator('code', { hasText: new RegExp('^' + command + '$') })).toHaveCount(1);
   }
 });

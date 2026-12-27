@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { verifyCursor, verifyDesktopChat } from './check-agents.mjs';
+import { verifyAntigravity, verifyCursor, verifyDesktopChat } from './check-agents.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const windows = process.platform === 'win32';
@@ -69,6 +69,7 @@ try {
   json('service', 'login', 'off');
   assert.equal(status().login, false);
   await verifyDesktopChat({ cli, env, work, version });
+  await verifyAntigravity({ cli, env, work, version });
   await verifyCursor({ cli, env, work, version });
   cli(['install', 'claude']);
   const registration = JSON.parse(readFileSync(join(work, '.claude.json'))).mcpServers.comms;

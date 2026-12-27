@@ -14,7 +14,7 @@ import type { CliIo } from './client.ts';
 const USAGE = `comms — messaging for coding sessions
 
   comms --version
-  comms init [--agents claude,codex,cursor,claude-desktop|none] [--share-work]
+  comms init [--agents claude,codex,antigravity,cursor,claude-desktop|none] [--share-work]
   comms local start [--share-work] | status | stop
 
 Workspaces (one per hub; the active one is what new agent sessions use):
@@ -70,14 +70,15 @@ Workspaces (one per hub; the active one is what new agent sessions use):
   comms hub serve | user …                   Run comms hub --help for details
   comms install claude [--scope user|project] [--no-hooks] [--channel] [--allow-tools]
   comms install codex [--scope user|project] [--no-hooks] [--allow-tools]
+  comms install antigravity [--scope user|project]
   comms install cursor [--scope user|project]
   comms install claude-desktop              Claude Desktop Chat only (Code uses install claude)
-  comms uninstall claude|codex|cursor|claude-desktop [--scope user|project]
+  comms uninstall claude|codex|antigravity|cursor|claude-desktop [--scope user|project]
   comms codex [Codex arguments]               Start Codex with live peer delivery
   comms codex --attach <thread-id> [--socket <path>]
   comms mcp --agent <name> [--label <label>] [--key <key>]
   comms mcp --agent codex [--thread <id> [--socket <path>]]
-  comms hook claude|codex <event>             Read hook JSON on stdin
+  comms hook claude|codex|antigravity <event> Read hook JSON on stdin
 
 Addresses are user/label, a session ID, @user (online sessions), or '*' (all online peers).
 Use --stdin instead of a message body. CLI sends and inbox use a stable human session
@@ -123,10 +124,11 @@ const stdio: CliIo = {
   },
 };
 
-function target(agent: string | undefined): 'codex' | 'claude' {
+function target(agent: string | undefined): 'codex' | 'claude' | 'antigravity' {
   if (agent === 'claude' || agent === 'claude-code') return 'claude';
   if (agent === 'codex') return agent;
-  throw new UsageError('Select claude or codex.');
+  if (agent === 'antigravity') return agent;
+  throw new UsageError('Select claude, codex or antigravity.');
 }
 
 async function mcp(args: string[], io: CliIo): Promise<void> {
@@ -143,7 +145,7 @@ async function mcp(args: string[], io: CliIo): Promise<void> {
     throw new UsageError('Session key must be 1–200 characters without control characters.');
   }
   if (agent !== 'codex' && (values.thread || values.socket)) throw new UsageError('--thread and --socket are for Codex only.');
-  if (values.key && ['codex', 'claude', 'claude-code', 'claude-desktop', 'cursor'].includes(agent)) throw new UsageError('--key is for generic agents. Codex, Claude and Cursor determine their own keys.');
+  if (values.key && ['codex', 'claude', 'claude-code', 'claude-desktop', 'cursor', 'antigravity'].includes(agent)) throw new UsageError('--key is for generic agents. Codex, Claude, Antigravity and Cursor determine their own keys.');
   if (values.socket && !values.thread) throw new UsageError('Use --socket with --thread <id>.');
   const config = requireConfig();
   const client = new HubClient(config);
@@ -157,6 +159,10 @@ async function mcp(args: string[], io: CliIo): Promise<void> {
   if (agent === 'claude-desktop') {
     const { claudeDesktopAdapter } = await import('../adapters/claude-desktop.ts');
     return runMcp({ decisionLogin, adapter: claudeDesktopAdapter(config), client, label: values.label, log: io.err });
+  }
+  if (agent === 'antigravity') {
+    const { antigravityAdapter } = await import('../adapters/antigravity/index.ts');
+    return runMcp({ decisionLogin, adapter: antigravityAdapter(config), client, label: values.label, log: io.err });
   }
   const adapter = agent === 'codex'
     ? (await import('../adapters/codex/index.ts')).codexAdapter({ threadId: values.thread, socket: values.socket })
@@ -218,7 +224,9 @@ export async function runCli(argv: string[], io: CliIo = stdio): Promise<number>
       const stdin = await io.stdin();
       const result = name === 'codex'
         ? await (await import('../adapters/codex/hooks.ts')).runCodexHook(event, stdin)
-        : await (await import('../adapters/claude/hooks.ts')).runClaudeHook(event, stdin);
+        : name === 'antigravity'
+          ? await (await import('../adapters/antigravity/hooks.ts')).runAntigravityHook(event, stdin)
+          : await (await import('../adapters/claude/hooks.ts')).runClaudeHook(event, stdin);
       if (result.stdout) io.out(result.stdout);
       return result.exitCode;
     }
@@ -240,6 +248,10 @@ export async function runCli(argv: string[], io: CliIo = stdio): Promise<number>
         if (values['no-hooks'] || values.channel || values['allow-tools']) throw new UsageError('Only --scope applies to ' + name + '.');
         if (name === 'claude-desktop' && scope !== 'user') throw new UsageError('Claude Desktop Chat only supports --scope user.');
         lines = (await import('./stdio.ts')).configureStdio(name, install, scope);
+      } else if (name === 'antigravity') {
+        if (values['no-hooks'] || values.channel || values['allow-tools']) throw new UsageError('Only --scope applies to antigravity.');
+        const { installAntigravity, uninstallAntigravity } = await import('../adapters/antigravity/install.ts');
+        lines = await (install ? installAntigravity : uninstallAntigravity)({ scope });
       } else if (name === 'codex') {
         if (values.channel) throw new UsageError('--channel is for Claude only. Use comms codex for live delivery.');
         const { installCodex, uninstallCodex } = await import('../adapters/codex/install.ts');

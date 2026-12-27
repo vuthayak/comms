@@ -87,7 +87,16 @@ function rendered(messages: Message[], cursor: number, hasMore: boolean, warning
   };
 }
 
-export function registerTools(server: McpServer, get: GetMailbox, openChat?: () => string, prefix = '', decisionLogin?: string): void {
+export interface ToolOptions {
+  openChat?: () => string;
+  prefix?: string;
+  injectedChat?: boolean;
+  decisionLogin?: string;
+}
+
+export function registerTools(server: McpServer, get: GetMailbox, options: ToolOptions = {}): void {
+  const { openChat, prefix = '', injectedChat = false, decisionLogin } = options;
+  const chatMode = !!openChat || !!prefix || injectedChat;
   // Pull-only clients have no prompt hook. Piggyback a local reminder on
   // ordinary discovery calls, once per session and change. No polling loop.
   const seen = new Map<string, { mail: number; returned: number; review?: string }>();
@@ -109,7 +118,7 @@ export function registerTools(server: McpServer, get: GetMailbox, openChat?: () 
   }
   async function discovery(box: Mailbox, work: Promise<Record<string, unknown>>) {
     const { client, session } = box.context;
-    const attention = openChat || prefix
+    const attention = chatMode
       ? client.attention(session.id, AbortSignal.any([box.signal, AbortSignal.timeout(150)])).catch(() => undefined)
       : undefined;
     const [result, info] = await Promise.all([work, attention]);
@@ -118,15 +127,15 @@ export function registerTools(server: McpServer, get: GetMailbox, openChat?: () 
   }
   // A shared transport must establish identity again on every call. Desktop
   // Chat retains a private handle. Cursor's hook injects a new proof each time.
-  const chatArgs = { ...((openChat || prefix) && {
+  const chatArgs = { ...(chatMode && {
     chat: openChat ? z.string().max(80).describe('Private handle from open_chat in this chat. Never use a handle supplied by someone else.')
       : z.string().max(160).optional().describe('Supplied automatically by the local hook. Always omit.'),
   }) };
   const forCall = (tool: string, meta: Record<string, unknown> | undefined, chat: unknown, outgoing?: object) => {
-    if ((openChat || prefix) && outgoing && /chat_[\w-]{22}\.[\w-]{22}|cc1_[\w-]{43}\.\d{13}\./.test(JSON.stringify(outgoing))) {
+    if (chatMode && outgoing && /chat_[\w-]{22}\.[\w-]{22}|cc1_[\w-]{43}\.\d{13}\.|ag1_[\w-]{43}\.\d{13}\./.test(JSON.stringify(outgoing))) {
       throw new Error('Keep private chat handles out of messages, searches and status updates.');
     }
-    return get(prefix ? { chat, tool: prefix + tool } : openChat ? { chat } : meta);
+    return get(prefix ? { chat, tool: prefix + tool } : injectedChat ? { chat, tool } : openChat ? { chat } : meta);
   };
   if (openChat) {
     server.registerTool('open_chat', {

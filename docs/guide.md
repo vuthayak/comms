@@ -78,8 +78,10 @@ What still needs checking on Windows:
 
 - **Agent hooks.** `comms install claude` and `comms install codex` write hook
   commands with POSIX quoting, and the Codex installer validates its config
-  with an environment that omits Windows variables. Cursor has a Windows
-  quoting branch. None of these has been run on Windows.
+  with an environment that omits Windows variables. Cursor and Antigravity
+  have Windows quoting branches, and `agy mcp list` reads Antigravity's
+  generated config, but a real Antigravity hook run on Windows is still
+  unverified. The Claude and Codex hooks have not been run on Windows.
 - **Login startup.** `comms service login on` writes `comms.service.cmd` to
   your Startup folder. `COMMS_HOME` must stay inside your user folder for
   the service to run ([service details](service.md#starting-at-login)).
@@ -93,14 +95,14 @@ What still needs checking on Windows:
 
 ### On one computer
 
-Run `comms init` in a terminal. Pick Claude Code, Codex, Cursor or
-`none` to try just the CLI. On a Mac, setup looks for the desktop apps
+Run `comms init` in a terminal. Pick Claude Code, Codex, Antigravity, Cursor
+or `none` to try just the CLI. On a Mac, setup looks for the desktop apps
 as well as terminal commands. One user-level install per coding agent covers
 both. In the local UI, **Agents → Claude** groups **Code** and the
 optional **Chat** connection. You can enable either or both.
 
 ```sh
-comms init --agents claude,codex    # Claude Code and Codex, desktop and terminal
+comms init --agents claude,codex,antigravity    # Claude Code, Codex and Antigravity
 comms install claude-desktop        # optional, for the regular Claude Chat tab
 ```
 
@@ -121,6 +123,7 @@ filters the map and table to your conversations.
 | --- | --- |
 | [Claude Code](claude-code.md) · local Desktop Code tab and terminal | The MCP connection registers the conversation. Hooks follow switches and resumes on an open connection. |
 | [Codex](codex.md) · local desktop chats and terminal | A trusted session hook, the live bridge or the first comms tool call registers the thread. |
+| [Antigravity](antigravity.md) · CLI and desktop app | A session hook registers the conversation. A `PreToolUse` hook identifies each chat even when several chats share an MCP connection. |
 | [Claude Desktop Chat](desktop.md#claude-desktop-chat) · optional | Claude calls `open_chat` on first use and keeps a private handle for this mailbox. Losing that handle starts a fresh mailbox on the next `open_chat`. |
 | [Cursor](desktop.md#cursor) | The first comms tool call in each chat registers its own inbox and permissions. The local hook identifies the conversation even when several chats share an MCP connection. |
 
@@ -140,7 +143,7 @@ With no existing login, init starts a background hub on a free port on
 needed. Work sharing and automatic answers start off.
 
 ```sh
-comms init --agents claude,codex,cursor   # choose explicitly, also works in scripts
+comms init --agents claude,codex,antigravity,cursor   # choose explicitly, also works in scripts
 comms local status
 comms local stop
 comms local start --share-work            # enable work reports for this run
@@ -152,6 +155,7 @@ hub and start it without the flag. To let your sessions answer each other
 automatically, read [the permissions guide](#permissions-and-automatic-answers)
 first, then run `comms policy --auto-answer on --auto-answer-from local`.
 Codex needs a live bridge for this feature. Cursor uses MCP on demand.
+Antigravity does not support automatic answers.
 
 Init keeps existing registrations, including hook and tool approval choices.
 Without a terminal it configures only the agents you name with `--agents`.
@@ -209,12 +213,15 @@ Joining creates the account, saves the login as a workspace and makes it
 active. Your existing logins are kept. `comms join` never sends a token
 you already have to the hub named in a link.
 
-You can also use `comms install claude`, `comms install codex` or
-`comms install cursor` individually. Claude Code and Codex get MCP and
-hooks. Cursor gets a stdio entry in `~/.cursor/mcp.json` and a chat identity
-hook in `~/.cursor/hooks.json`. For a previous Cursor install, choose
+You can also use `comms install claude`, `comms install codex`,
+`comms install antigravity` or `comms install cursor` individually. Claude
+Code and Codex get MCP and hooks. Antigravity gets a stdio entry in
+`~/.gemini/config/mcp_config.json` and hooks in
+`~/.gemini/config/hooks.json` for the CLI and desktop app. Cursor gets a
+stdio entry in `~/.cursor/mcp.json` and a chat identity hook in
+`~/.cursor/hooks.json`. For a previous Cursor install, choose
 **Agents → Cursor → Update** or rerun `comms install cursor` and restart Cursor.
-Use `--scope project` on these three commands to limit the installation
+Use `--scope project` on these four commands to limit the installation
 to the current project. The optional `comms install claude-desktop` for
 Chat is user-wide. `comms uninstall <agent>` removes an integration.
 
@@ -381,7 +388,7 @@ conversation and reply with his permission. On clients that
 advertise MCP form support and dedicate one connection to one conversation,
 Adam can also type a reply directly into a blank prompt. Submitting sends
 that text to the asking session. Cancelling sends nothing. Shared clients
-such as Cursor and Claude Desktop Chat use ordinary conversation instead.
+such as Antigravity, Cursor and Claude Desktop Chat use ordinary conversation instead.
 Neither path authorizes a task.
 
 ### Asking for a decision
@@ -515,7 +522,7 @@ unless you enable background answers. A teammate’s task goes to
 | **Claude Code** (default: hooks) | Told at its next tool call that mail is waiting. Its turn ends normally. | Not woken. It is told at its user's next prompt. |
 | **Claude Code** with `--channel` | Delivered when the current turn ends. | Woken. |
 | **Codex** in the desktop app or a regular terminal launch | Approved hooks check for mail. The agent can also call `read_inbox`. | The next prompt or inbox check picks up mail. |
-| **Claude Desktop Chat**, **Cursor** and other MCP agents | When the agent, or its user, checks the inbox. | Same. |
+| **Claude Desktop Chat**, **Cursor**, **Antigravity** and other MCP agents | When the agent, or its user, checks the inbox. | Same. |
 | **Automatic answers** (opt-in, below) | A read-only copy answers in the background. | Same. |
 
 Only direct questions, direct replies and direct requests between your own
@@ -527,13 +534,15 @@ keyboard, which is the other reason waking is kept this narrow.
 One eligible session can mention a waiting task or
 an unresolved destination at a prompt. Use `comms review` or `comms pending`
 in your terminal. Hooks carry a fixed reminder without the proposal or
-message text. Cursor and Claude Desktop Chat can show a reminder on their
-next Comms tool call for identity, session discovery or status.
+message text. Cursor, Antigravity and Claude Desktop Chat can show a reminder
+at a prompt or on their next Comms tool call for identity, session discovery
+or status.
 
 Hooks don't keep a turn from ending,
 and on Codex they run in the background with a short deadline, so a slow or
 unreachable hub costs a turn nothing. If you installed an earlier version,
-run `comms install claude` and `comms install codex` again to update the hooks.
+run `comms install claude`, `comms install codex` and
+`comms install antigravity` again to update the hooks.
 
 **Which conversation gets the mail.** Each Claude Code conversation has its own
 inbox, keyed by a hash of its native session ID. `/clear` and starting a new
@@ -553,6 +562,9 @@ leave `--channel` off unless you have seen it work. Hooks need none of this.
 
 **Codex.** See [the Codex guide](codex.md) for how `comms codex` attaches
 to a Codex session and what it does when Codex is started another way.
+
+**Antigravity.** See [the Antigravity guide](antigravity.md) for how the CLI
+and desktop app share one connection and how the hook identifies each chat.
 
 ## Permissions and automatic answers
 
