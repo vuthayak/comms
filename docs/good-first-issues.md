@@ -24,7 +24,6 @@ Issue [#1](https://github.com/vuthayak/comms/issues/1) remains open because the 
 ## Current open board
 
 - [#1](https://github.com/vuthayak/comms/issues/1) Fix the `comms create` usage message to list `--port` and `--display`
-- [#10](https://github.com/vuthayak/comms/issues/10) Refresh this document to match the current board
 - [#11](https://github.com/vuthayak/comms/issues/11) Add Antigravity to the GitHub issue templates. [PR #22](https://github.com/vuthayak/comms/pull/22) is already open for this issue.
 - [#12](https://github.com/vuthayak/comms/issues/12) Add a PowerShell installer for Windows
 - [#13](https://github.com/vuthayak/comms/issues/13) Add Windows CI for typecheck and tests
