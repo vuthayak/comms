@@ -254,7 +254,7 @@ export async function desktopRequest(dispatch: Dispatcher, action: Action, expec
       break;
     case 'integration': {
       const found = (await integrations())[action.agent];
-      const update = action.agent === 'cursor' && action.install && found.needsHook;
+      const update = (action.agent === 'cursor' || action.agent === 'antigravity') && action.install && found.needsHook;
       if (found.scope === 'project' || found.state !== (action.install && !update ? 'none' : 'ours')) {
         throw new Error('The agent registration changed or is managed elsewhere. Refresh and check Diagnostics.');
       }

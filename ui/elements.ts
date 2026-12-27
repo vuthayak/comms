@@ -1,4 +1,4 @@
-import { Check, CodeXml, Copy, createElement, ChevronDown, Sparkles, Terminal, UserRound, type IconNode } from 'lucide';
+import { Check, CodeXml, Copy, createElement, ChevronDown, Orbit, Sparkles, Terminal, UserRound, type IconNode } from 'lucide';
 
 type Child = string | Node | null | false | undefined;
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', ...children: Child[]): HTMLElementTagNameMap[K] {
@@ -69,7 +69,8 @@ export function relative(iso: string) {
 }
 
 const names: Record<string, string> = {
-  codex: 'Codex', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Chat', claude: 'Claude', cursor: 'Cursor', human: 'Human', gemini: 'Gemini',
+  codex: 'Codex', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Chat', claude: 'Claude',
+  antigravity: 'Antigravity', cursor: 'Cursor', human: 'Human', gemini: 'Gemini',
 };
 export const agentName = (agent: string) => Object.hasOwn(names, agent) ? names[agent]! : agent;
 
@@ -82,7 +83,7 @@ const cube: IconNode = [['path', { d: 'M12 2 21 7v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 
 export function agentIcon(agent: string) {
   const known = Object.hasOwn(names, agent);
   const glyph = agent === 'claude-code' || agent === 'claude-desktop' || agent === 'claude' ? circle : agent === 'codex' ? Terminal :
-    agent === 'cursor' ? cube : agent === 'human' ? UserRound : agent === 'gemini' ? Sparkles : CodeXml;
+    agent === 'antigravity' ? Orbit : agent === 'cursor' ? cube : agent === 'human' ? UserRound : agent === 'gemini' ? Sparkles : CodeXml;
   return el('span', 'agent-icon ' + (known ? agent : 'other'), icon(glyph, 21));
 }
 

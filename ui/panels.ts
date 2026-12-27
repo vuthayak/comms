@@ -79,11 +79,13 @@ function instructions() {
       copyLine('comms install claude-desktop', 'Copy Claude Chat command')),
     el('strong', '', 'Codex'),
     copyLine('comms install codex', 'Copy Codex command'),
+    el('strong', '', 'Antigravity'),
+    copyLine('comms install antigravity', 'Copy Antigravity command'),
     el('strong', '', 'Cursor'),
     copyLine('comms install cursor', 'Copy Cursor command'),
     el('p', '', 'Quit and reopen your app and review the hooks you want. Launch Codex with comms codex for live delivery.'),
     el('h3', '', '3. Check the connection'),
-    el('p', '', 'Cursor and Claude Chat open an inbox when a conversation first uses comms. Ask the agent to use comms whoami or run this check.'),
+    el('p', '', 'Cursor, Antigravity and Claude Chat open an inbox when a conversation first uses comms. Ask the agent to use comms whoami or run this check.'),
     copyLine('comms doctor', 'Copy check command'),
   ].filter(item => item !== false);
 }

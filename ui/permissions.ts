@@ -123,6 +123,7 @@ export function sessionPanel(s: Session, identity: HTMLElement[], details: HTMLE
     canAnswer && automatic, canAnswer && answers.row, canAnswer && routed.row, canAnswer && caution,
     s.agent === 'codex' && el('small', '', 'Automatic answers require a live Codex bridge.'),
     s.agent === 'claude-desktop' && el('small', '', 'Chat checks this inbox on demand. A new chat mailbox starts with your defaults.'),
+    s.agent === 'antigravity' && el('small', '', 'These permissions apply to this Antigravity chat. Mail waits for an inbox check; automatic answers are not available.'),
     s.agent === 'cursor' && el('small', '', 'These permissions apply to this Cursor chat. Other chats have their own inboxes.'));
   const view = el('div', 'session-view', el('div', 'session-identity', ...identity), rules, el('div', 'session-meta', ...details));
   const form = panel('Session details', [view], { session: s.id, submit: { label: 'Save permissions', save: async () => {

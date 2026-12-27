@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { bundledCodex, macApplications, onPath } from '../adapters/executables.ts';
+import { antigravityInstalled, bundledCodex, macApplications, onPath } from '../adapters/executables.ts';
 import { AGENTS, type AgentName as Agent } from './agents.ts';
 import { HubClient } from '../client.ts';
 import { loadConfig, readConfigFile, saveConfig } from '../config.ts';
@@ -12,12 +12,14 @@ import { localConfig, manageLocal } from './local.ts';
 export function detected(roots = macApplications()): Agent[] {
   // Regular Claude Chat is a separate opt-in. Detecting the app should
   // only recommend the coding integration in the default selection.
+  const home = process.env.HOME || homedir();
   return AGENTS.filter(name => {
     if (name === 'claude-desktop') return false;
     if (onPath(name)) return true;
     if (name === 'claude') return roots.some(root => existsSync(join(root, 'Claude.app', 'Contents', 'Info.plist')));
     if (name === 'codex') return !!bundledCodex(roots);
-    return existsSync(join(homedir(), '.cursor'));
+    if (name === 'antigravity') return antigravityInstalled(roots);
+    return existsSync(join(home, '.cursor'));
   });
 }
 
@@ -27,18 +29,19 @@ async function selectAgents(io: CliIo, raw?: string): Promise<Agent[]> {
     io.out('Detected agents  ' + (found.join(', ') || 'none'));
     if (found.includes('claude')) io.out('claude covers the Claude Desktop Code tab and terminal. Add claude-desktop for regular Chat.');
     if (found.includes('codex')) io.out('codex covers local desktop and terminal chats.');
+    if (found.includes('antigravity')) io.out('antigravity covers the Antigravity CLI and desktop app.');
     if (!io.interactive) {
       if (found.length) io.out('To connect them, run comms init --agents ' + found.join(','));
       return [];
     }
     const fallback = found.join(',') || 'none';
-    io.err('Connect which agents for this user? Enter claude,codex,cursor,claude-desktop or none [' + fallback + ']');
+    io.err('Connect which agents for this user? Enter claude,codex,antigravity,cursor,claude-desktop or none [' + fallback + ']');
     raw = (await io.stdin('agents')).trim() || fallback;
   }
   if (raw === 'none') return [];
   const selected = [...new Set(raw.split(',').map((s) => s.trim()))];
   if (selected.some((s) => !AGENTS.some((name) => name === s))) {
-    throw new UsageError('Use --agents claude,codex,cursor,claude-desktop with any subset, or --agents none.');
+    throw new UsageError('Use --agents claude,codex,antigravity,cursor,claude-desktop with any subset, or --agents none.');
   }
   return selected as Agent[];
 }
@@ -46,6 +49,7 @@ async function selectAgents(io: CliIo, raw?: string): Promise<Agent[]> {
 async function install(agent: Agent): Promise<string[]> {
   if (agent === 'cursor' || agent === 'claude-desktop') return (await import('./stdio.ts')).configureStdio(agent, true);
   if (agent === 'codex') return (await import('../adapters/codex/install.ts')).installCodex({ preserveExisting: true });
+  if (agent === 'antigravity') return (await import('../adapters/antigravity/install.ts')).installAntigravity({ preserveExisting: true });
   return (await import('../adapters/claude/install.ts')).installClaude({ preserveExisting: true });
 }
 
@@ -86,7 +90,7 @@ export async function setup(command: 'init' | 'local', args: string[], io: CliIo
     return;
   }
   const { values, positionals } = parse(args, { agents: { type: 'string' }, 'share-work': { type: 'boolean' } });
-  if (positionals.length) throw new UsageError('Use comms init [--agents claude,codex,cursor,claude-desktop|none] [--share-work].');
+  if (positionals.length) throw new UsageError('Use comms init [--agents claude,codex,antigravity,cursor,claude-desktop|none] [--share-work].');
   const selected = await selectAgents(io, values.agents);
   await connect(io, false, !!values['share-work']);
   const current = loadConfig();

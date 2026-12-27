@@ -191,6 +191,7 @@ button.map-node:hover:enabled, .map-node:focus-visible { background: white; box-
 .agent-icon.claude-code, .agent-icon.claude-desktop, .agent-icon.claude { color: #d65d2b; background: #fff0e8; }
 .agent-icon.codex { background: #e9f0ff; color: #265bf1; }
 .agent-icon.codex svg { stroke-width: 2.25; }
+.agent-icon.antigravity { background: #e8f3ff; color: #1a73e8; }
 .agent-icon.cursor { background: #eeeff2; color: #202431; }
 .agent-icon.human { color: #7853bf; background: #f3efff; }
 .map-node .agent-icon { width: 35px; height: 35px; border-radius: 10px; }
@@ -542,6 +543,7 @@ dialog .network { height: min(60vh, 480px); }
   .agent-icon { background: #343d50; color: #cad5e8; }
   .agent-icon.claude-code, .agent-icon.claude-desktop, .agent-icon.claude { background: #493128; color: #ffa37d; }
   .agent-icon.codex, .empty-symbol, .kind.question { background: #223661; color: #a5c0ff; }
+  .agent-icon.antigravity { background: #1d3557; color: #8ec5ff; }
   .agent-icon.cursor { background: #343d50; color: #f5f7fe; }
   .agent-icon.human { background: #362a59; color: #c8afff; }
   td { border-top-color: var(--line); }

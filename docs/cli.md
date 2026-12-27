@@ -13,7 +13,7 @@ message body from stdin.
 | Command | What it does |
 | --- | --- |
 | `comms --version` | Print the version. |
-| `comms init [--agents claude,codex,cursor,claude-desktop\|none] [--share-work]` | Start or check the local hub, then connect the agents you pick. |
+| `comms init [--agents claude,codex,antigravity,cursor,claude-desktop\|none] [--share-work]` | Start or check the local hub, then connect the agents you pick. |
 | `comms local start [--share-work] \| status \| stop` | Control the single-player hub. |
 | `comms doctor` | Check settings, the hub, your login, agent integrations and device opt-outs, and say what to fix. |
 | `comms open [--routing] [--no-open] [--json]` | Open the browser controls, starting the service if needed. `--routing` opens waiting messages. |
@@ -100,19 +100,21 @@ More in the [tasks guide](tasks.md).
 | --- | --- |
 | `comms install claude [--scope user\|project] [--no-hooks] [--channel] [--allow-tools]` | Connect Claude Code. |
 | `comms install codex [--scope user\|project] [--no-hooks] [--allow-tools]` | Connect Codex. |
+| `comms install antigravity [--scope user\|project]` | Connect the Antigravity CLI and desktop app. |
 | `comms install cursor [--scope user\|project]` | Connect Cursor. |
 | `comms install claude-desktop` | Connect Claude Desktop Chat (`--scope user` only; Claude Code uses `install claude`). |
-| `comms uninstall claude\|codex\|cursor\|claude-desktop [--scope user\|project]` | Remove an integration. |
+| `comms uninstall claude\|codex\|antigravity\|cursor\|claude-desktop [--scope user\|project]` | Remove an integration. |
 | `comms codex [Codex arguments]` | Start Codex with live peer delivery. |
 | `comms codex --attach <thread-id> [--socket <path>]` | Attach to a running Codex thread. |
 | `comms mcp --agent <name> [--label <label>] [--key <key>]` | Run the MCP server for an agent. Generic agents take `--key`. |
 | `comms mcp --agent codex [--thread <id> [--socket <path>]]` | Run the Codex MCP server. |
-| `comms hook claude\|codex <event>` | Read hook JSON on stdin. |
+| `comms hook claude\|codex\|antigravity <event>` | Read hook JSON on stdin. |
 
 `--allow-tools` preapproves all comms tools, including sending messages.
 `--channel` opts into Claude Code channel delivery where the organization
 allows it. More on [Claude Code](claude-code.md), [Codex](codex.md),
-[Cursor](desktop.md#cursor) and [Claude Desktop Chat](desktop.md#claude-desktop-chat).
+[Antigravity](antigravity.md), [Cursor](desktop.md#cursor) and
+[Claude Desktop Chat](desktop.md#claude-desktop-chat).
 
 ## Hub admin
 

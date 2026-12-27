@@ -197,6 +197,19 @@ it('detects desktop-only coding apps, requires a verified bundled Codex and leav
   expect(detected([apps])).toEqual(['claude', 'codex']);
 });
 
+it('detects Antigravity from its CLI or desktop app', () => {
+  const apps = join(home, 'Applications');
+  if (process.platform === 'darwin') {
+    mkdirSync(join(apps, 'Antigravity.app', 'Contents'), { recursive: true });
+    writeFileSync(join(apps, 'Antigravity.app', 'Contents', 'Info.plist'), '');
+    expect(detected([apps])).toContain('antigravity');
+    rmSync(join(apps, 'Antigravity.app'), { recursive: true, force: true });
+  }
+  writeFileSync(join(home, process.platform === 'win32' ? 'agy.exe' : 'agy'), '', { mode: 0o700 });
+  expect(executables.antigravityInstalled([], process.env)).toBe(true);
+  expect(detected([])).toContain('antigravity');
+});
+
 it('keeps Claude Desktop Chat user-only and preserves unrelated app and Code settings', async () => {
   const path = claudeDesktopFile();
   expect(path.startsWith(home)).toBe(true);

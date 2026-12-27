@@ -113,7 +113,7 @@ export function traceRoute(map: HTMLElement, tell: Tell | null, play: boolean) {
 }
 
 export function loginDiagram() {
-  return diagram(['claude', 'codex', 'cursor', 'human'].map(agent => ({
+  return diagram(['claude', 'codex', 'antigravity', 'cursor', 'human'].map(agent => ({
     agent, host: null, status: 'online', name: agent === 'human' ? 'Terminal' : agentName(agent),
   })));
 }

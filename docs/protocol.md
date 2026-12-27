@@ -145,7 +145,7 @@ unchanged.
 
 `passive` is new. An adapter from before it treats a passive message as
 ordinary mail and may wake its agent for it, the way it wouldn't for
-`routed`. Update the adapters (Claude Code, Codex, Cursor) together with the
+`routed`. Update the adapters (Claude Code, Codex, Antigravity, Cursor) together with the
 hub; until then, quiet answers still arrive, just less quietly.
 
 ### Attention

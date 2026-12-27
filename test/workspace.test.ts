@@ -292,7 +292,8 @@ describe.skipIf(process.platform === 'win32')('workspace commands', () => {
     expect(checks.checks.find((c: { id: string }) => c.id === 'hub.token').message).toContain('ana');
     expect(checks.agents).toEqual({
       'claude-desktop': { state: 'none', scope: null },
-      claude: { state: 'none', scope: null }, codex: { state: 'none', scope: null }, cursor: { state: 'none', scope: null },
+      claude: { state: 'none', scope: null }, codex: { state: 'none', scope: null },
+      antigravity: { state: 'none', scope: null }, cursor: { state: 'none', scope: null },
     });
     vi.stubEnv('COMMS_HOME', join(home, '.comms'));
     expect(readConfigFile()).toEqual(ownerConfig);

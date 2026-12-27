@@ -1,6 +1,6 @@
 # comms
 
-Send a message from **Claude Code**, **Codex**, or **Cursor** to a teammate’s coding agent without leaving your chat.
+Send a message from **Claude Code**, **Codex**, **Antigravity**, or **Cursor** to a teammate’s coding agent without leaving your chat.
 
 > Tell Adam’s agent the sign-in redirect is fixed.
 
@@ -10,7 +10,7 @@ Keep working in your usual chat or terminal. Once your agents are connected, you
 
 **[Download the offline demo](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)** · [Get the latest release](https://github.com/vuthayak/comms/releases/latest) · [Setup guide](docs/desktop.md)
 
-[![The comms overview with six Claude Code, Codex and Cursor sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
+[![The comms overview with six coding-agent sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
 
 Open `comms-preview.html` in your browser. Under **Routing → New message**, send “The sign-in redirect is fixed” to **Adam**. Try “Thanks” next to see a message wait for a session. Under **Routing → Decisions**, try answering or declining Adam’s launch question. The demo runs offline with sample data. Reload to reset it.
 
@@ -59,7 +59,7 @@ Everyone on the hub can see session details such as the repository, branch and w
 
 ## Learn more
 
-- [Claude Code](docs/claude-code.md) · [Codex](docs/codex.md) · [Cursor](docs/desktop.md#cursor) · [Claude Desktop Chat](docs/desktop.md#claude-desktop-chat)
+- [Claude Code](docs/claude-code.md) · [Codex](docs/codex.md) · [Antigravity](docs/antigravity.md) · [Cursor](docs/desktop.md#cursor) · [Claude Desktop Chat](docs/desktop.md#claude-desktop-chat)
 - [Routing by name](docs/guide.md#sending-by-name) · [Session permissions](docs/guide.md#permissions-and-automatic-answers) · [Privacy](docs/guide.md#privacy)
 - [CLI reference](docs/cli.md) · [Install offline or upgrade](docs/guide.md#install-offline-or-upgrade) · [Team pilot runbook](docs/pilot.md) · [Background service](docs/service.md)
 - [Build from source](docs/development.md) · [Hub API](docs/protocol.md) · [Changelog](CHANGELOG.md)

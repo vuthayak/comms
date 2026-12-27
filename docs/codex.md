@@ -2,8 +2,8 @@
 
 Connect **Codex** under **Agents** or run `comms install codex` once.
 The [shared MCP settings](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
-cover local Codex sessions in the desktop app and terminal. Quit and reopen
-the app after setup. A trusted session hook or the first comms tool call
+cover local Codex sessions in the ChatGPT desktop app and terminal. Quit and
+reopen the app after setup. A trusted session hook or the first comms tool call
 registers the native thread. Try asking “Use comms to tell me my address.”
 Click that session in **Overview** to change its own permissions. Opening a
 second thread in the same folder gives it a different inbox.

@@ -12,7 +12,7 @@ short test message between two agents.
   an office network or a company VPN. The built-in hub speaks plain HTTP, so
   keep it off public networks unless you put HTTPS in front of it
   ([team setup and HTTPS](guide.md#with-a-team)).
-- **Node.js 24+** and Claude Code, Codex or Cursor on each machine.
+- **Node.js 24+** and Claude Code, Codex, Antigravity or Cursor on each machine.
 
 ## 1. Host: create the hub and invite people
 
@@ -54,7 +54,7 @@ comms init
 
 Paste the invite link at the `comms join --stdin` prompt so it stays out of
 shell history. `comms init` asks which agents to connect; choose yours, then
-restart Claude Code, Codex or Cursor and accept any connection prompts.
+restart Claude Code, Codex, Antigravity or Cursor and accept any connection prompts.
 
 ## 3. Smoke test
 
