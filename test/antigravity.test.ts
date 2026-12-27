@@ -259,8 +259,8 @@ describe('Antigravity installation', () => {
     mkdirSync(configDir(), { recursive: true });
     const originalMcp = { keep: true, mcpServers: { other: { command: 'other' } } };
     const originalHooks = { keep: true, hooks: { other: { SessionStart: [{ type: 'command', command: 'say hi' }] } } };
-    writeFileSync(mcpPath(), JSON.stringify(originalMcp));
-    writeFileSync(hooksPath(), JSON.stringify(originalHooks));
+    writeFileSync(mcpPath(), JSON.stringify(originalMcp), { mode: 0o600 });
+    writeFileSync(hooksPath(), JSON.stringify(originalHooks), { mode: 0o600 });
 
     const lines = await installAntigravity(opts);
     expect(lines.join(' ')).toContain('CLI, desktop app and IDE');
@@ -306,6 +306,10 @@ describe('Antigravity installation', () => {
     await installAntigravity(projectOpts);
     expect(existsSync(join(project, '.agents', 'mcp_config.json'))).toBe(true);
     expect(existsSync(join(project, '.agents', 'hooks.json'))).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(join(project, '.agents', 'mcp_config.json')).mode & 0o777).toBe(0o600);
+      expect(statSync(join(project, '.agents', 'hooks.json')).mode & 0o777).toBe(0o600);
+    }
     expect((await integrations(env, project)).antigravity).toMatchObject({ state: 'ours', scope: 'project' });
     await uninstallAntigravity(projectOpts);
     expect(existsSync(join(project, '.agents', 'mcp_config.json'))).toBe(false);
