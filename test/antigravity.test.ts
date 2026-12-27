@@ -7,8 +7,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { antigravityAdapter, antigravityHook, antigravityKey } from '../src/adapters/antigravity/index.ts';
-import { INBOX_HINT, runAntigravityHook } from '../src/adapters/antigravity/hooks.ts';
-import { installAntigravity, uninstallAntigravity } from '../src/adapters/antigravity/install.ts';
+import { HOOK_DENY, INBOX_HINT, runAntigravityHook } from '../src/adapters/antigravity/hooks.ts';
+import { antigravityInstallTesting, installAntigravity, uninstallAntigravity } from '../src/adapters/antigravity/install.ts';
 import { integrations } from '../src/cli/integrations.ts';
 import { runCli } from '../src/cli/main.ts';
 import type { Session } from '../src/protocol.ts';
@@ -90,6 +90,8 @@ it('runs the hook helper with Antigravity stdin and event', async () => {
     const result = JSON.parse(execFileSync(process.execPath, [hookMain, 'PreToolUse'], { env, input, encoding: 'utf8' }));
     expect(result.overwrite.Arguments.chat).toMatch(/^ag1_/);
     expect(result.overwrite.Arguments.chat).not.toBe('supplied');
+    const denied = JSON.parse(execFileSync(process.execPath, [hookMain, 'PreToolUse'], { env, input: '{', encoding: 'utf8' }));
+    expect(denied).toEqual({ decision: 'deny', reason: HOOK_DENY });
   } finally {
     await close();
   }
@@ -218,6 +220,9 @@ describe('Antigravity hooks', () => {
 
   it('is silent on invalid input, a missing login, a fork or an unsupported event', async () => {
     expect(await runAntigravityHook('SessionStart', '{', { env: fixture.env })).toEqual(quiet);
+    expect(await runAntigravityHook('PreToolUse', '{', { env: fixture.env })).toEqual({
+      stdout: JSON.stringify({ decision: 'deny', reason: HOOK_DENY }), exitCode: 0,
+    });
     expect(await runAntigravityHook('Stop', JSON.stringify(input('Stop')), { env: fixture.env })).toEqual(quiet);
     expect(await runAntigravityHook('SessionStart', JSON.stringify(input('SessionStart', {
       conversationId: 'a/b', rootConversationId: 'a/b',
@@ -340,6 +345,40 @@ describe('Antigravity installation', () => {
       await expect(installAntigravity(opts)).rejects.toThrow('non-regular');
       expect(readFileSync(target, 'utf8')).toBe('{}');
     }
+  });
+
+  it('rolls back the first file when the second write fails', async () => {
+    mkdirSync(configDir(), { recursive: true });
+    const originalMcp = JSON.stringify({ keep: true, mcpServers: { other: { command: 'other' } } }, null, 2) + '\n';
+    const originalHooks = JSON.stringify({ keep: true, hooks: { other: { SessionStart: [{ type: 'command', command: 'say hi' }] } } }, null, 2) + '\n';
+    writeFileSync(mcpPath(), originalMcp, { mode: 0o600 });
+    writeFileSync(hooksPath(), originalHooks, { mode: 0o600 });
+    let concurrent = '';
+    antigravityInstallTesting.beforeReplace = (path, index) => {
+      if (index === 1 && path === hooksPath()) {
+        concurrent = JSON.stringify({ keep: 'changed during install' });
+        writeFileSync(hooksPath(), concurrent);
+      }
+    };
+    try {
+      await expect(installAntigravity(opts)).rejects.toThrow('changed during installation');
+    } finally {
+      antigravityInstallTesting.beforeReplace = undefined;
+    }
+    expect(readFileSync(mcpPath(), 'utf8')).toBe(originalMcp);
+    expect(readFileSync(hooksPath(), 'utf8')).toBe(concurrent);
+  });
+
+  it('ignores a project Antigravity config when run from the home directory', async () => {
+    mkdirSync(configDir(), { recursive: true });
+    await installAntigravity(opts);
+    mkdirSync(join(home, '.agents'), { recursive: true });
+    writeFileSync(join(home, '.agents', 'mcp_config.json'), '{', { mode: 0o600 });
+    expect((await integrations(env, home)).antigravity).toMatchObject({ state: 'ours', scope: 'user', file: mcpPath() });
+    const project = join(home, 'project');
+    mkdirSync(join(project, '.agents'), { recursive: true });
+    writeFileSync(join(project, '.agents', 'mcp_config.json'), '{', { mode: 0o600 });
+    expect((await integrations(env, project)).antigravity).toMatchObject({ state: 'error', scope: 'project' });
   });
 
   it('accepts only --scope on the CLI and routes the hook command', async () => {

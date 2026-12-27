@@ -191,12 +191,16 @@ interface Change {
   mode: number;
 }
 
+/** For tests: runs before each file replacement. */
+export const antigravityInstallTesting: { beforeReplace?: (path: string, index: number) => void } = {};
+
 function applyChanges(dir: string, changes: Change[]): void {
   if (!changes.length) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const written: Change[] = [];
   try {
     for (const change of changes) {
+      antigravityInstallTesting.beforeReplace?.(change.path, written.length);
       replaceFile(change.path, change.original, change.next, change.mode);
       written.push(change);
     }

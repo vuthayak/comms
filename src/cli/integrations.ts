@@ -115,8 +115,8 @@ export async function integrations(env: Env = process.env, cwd = process.cwd()):
   if (project !== home) cursor.push({ scope: 'project', file: join(project, '.cursor', 'mcp.json') });
   const antigravity: { scope: 'user' | 'project'; file: string }[] = [
     { scope: 'user', file: join(home, '.gemini', 'config', 'mcp_config.json') },
-    { scope: 'project', file: join(project, '.agents', 'mcp_config.json') },
   ];
+  if (project !== home) antigravity.push({ scope: 'project', file: join(project, '.agents', 'mcp_config.json') });
   return {
     claude: check('claude', claudeScopes, (file) => jsonServers(file, 'claude-code')),
     'claude-desktop': check('claude-desktop', [{ scope: 'user', file: claudeDesktopFile(env) }],

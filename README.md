@@ -10,7 +10,7 @@ Keep working in your usual chat or terminal. Once your agents are connected, you
 
 **[Download the offline demo](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)** · [Get the latest release](https://github.com/vuthayak/comms/releases/latest) · [Setup guide](docs/desktop.md)
 
-[![The comms overview with six Claude Code, Codex and Cursor sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
+[![The comms overview with six coding-agent sessions across four devices](docs/overview.png)](https://github.com/vuthayak/comms/releases/latest/download/comms-preview.html)
 
 Open `comms-preview.html` in your browser. Under **Routing → New message**, send “The sign-in redirect is fixed” to **Adam**. Try “Thanks” next to see a message wait for a session. Under **Routing → Decisions**, try answering or declining Adam’s launch question. The demo runs offline with sample data. Reload to reset it.
 
