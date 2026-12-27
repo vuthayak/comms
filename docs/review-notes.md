@@ -48,7 +48,7 @@ git push origin --delete vuthayak/compare-comms-vs-town
   `npm install --global` on `comms-<version>.tgz`. It requires `curl`,
   Node.js 24+ and `shasum` or `sha256sum`. The README pipes it from `main`, so
   changes to the script take effect for new installs immediately. Pin with
-  `--version v0.3.1`. The offline/version-pinned steps remain in
+  `--version v0.4.0`. The offline/version-pinned steps remain in
   `docs/guide.md`. Decide whether you prefer the piped install or a
   download-then-run command in the README.
 - **Labels:** the issue templates and `docs/good-first-issues.md` assume these

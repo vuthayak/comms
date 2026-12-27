@@ -167,7 +167,7 @@ This writes `release/Comms.app` and `release/Comms-mac-<arch>.zip`.
 The test unpacks the archive, checks the signature, version and minimum
 macOS target, then runs the launcher in a disposable home. The launcher
 targets the same macOS version as its bundled runtime. The Apple silicon
-build for v0.3.1 targets macOS 13.5 and later.
+build for v0.4.0 targets macOS 13.5 and later.
 
 The app uses ad hoc signing. It has no Developer ID signature or Apple
 notarization, so macOS may block downloaded copies. Keep system security

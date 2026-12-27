@@ -2,7 +2,7 @@
 # Install the latest comms CLI, or a specific release, on macOS or Linux.
 #
 #   curl -fsSL https://raw.githubusercontent.com/vuthayak/comms/main/scripts/install.sh | sh
-#   sh install.sh --version v0.3.1
+#   sh install.sh --version v0.4.0
 #
 # Needs Node.js 24 or newer, npm, curl and shasum or sha256sum.
 # COMMS_RELEASES_API and COMMS_RELEASES_DOWNLOAD override the GitHub URLs

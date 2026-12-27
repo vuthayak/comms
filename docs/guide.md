@@ -26,15 +26,15 @@ dashboard, integrations and runtime dependencies. Bring your own Node.js
 following in an empty directory.
 
 ```sh
-gh release download v0.3.1 -R vuthayak/comms --pattern 'comms-0.3.1.tgz' --pattern SHA256SUMS
+gh release download v0.4.0 -R vuthayak/comms --pattern 'comms-0.4.0.tgz' --pattern SHA256SUMS
 ```
 
 Copy both files to the destination. Check the archive before installing it.
 On Linux, substitute `sha256sum -c -` for `shasum -a 256 -c -`.
 
 ```sh
-grep '  comms-0\.3\.1\.tgz$' SHA256SUMS | shasum -a 256 -c -
-npm install --global --offline ./comms-0.3.1.tgz
+grep '  comms-0\.4\.0\.tgz$' SHA256SUMS | shasum -a 256 -c -
+npm install --global --offline ./comms-0.4.0.tgz
 comms --version
 ```
 
@@ -63,14 +63,14 @@ Comms.app is macOS only, and the current release has no Windows executable.
 Install the npm archive by hand with Node.js 24+ and npm in PowerShell:
 
 ```powershell
-gh release download v0.3.1 -R vuthayak/comms --pattern 'comms-0.3.1.tgz' --pattern SHA256SUMS
-Get-FileHash .\comms-0.3.1.tgz -Algorithm SHA256
-npm install --global .\comms-0.3.1.tgz
+gh release download v0.4.0 -R vuthayak/comms --pattern 'comms-0.4.0.tgz' --pattern SHA256SUMS
+Get-FileHash .\comms-0.4.0.tgz -Algorithm SHA256
+npm install --global .\comms-0.4.0.tgz
 comms init
 comms doctor
 ```
 
-Check that the hash matches the line for `comms-0.3.1.tgz` in `SHA256SUMS`
+Check that the hash matches the line for `comms-0.4.0.tgz` in `SHA256SUMS`
 (ignore case), then install. `--offline` works here too. `comms init` and
 `comms doctor` take the same flags as on macOS and Linux.
 

@@ -6,6 +6,8 @@ All notable changes to comms are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 
 - GitHub Actions CI for typecheck and tests on Node.js 24, with a manual browser test job.
@@ -67,7 +69,8 @@ All notable changes to comms are recorded here. The format follows
 - Web dashboard, terminal client, MCP server and adapters for Claude Code and Codex.
 - Offline npm archive with bundled runtime dependencies and a `SHA256SUMS` file.
 
-[Unreleased]: https://github.com/vuthayak/comms/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/vuthayak/comms/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/vuthayak/comms/releases/tag/v0.4.0
 [0.3.1]: https://github.com/vuthayak/comms/releases/tag/v0.3.1
 [0.3.0]: https://github.com/vuthayak/comms/releases/tag/v0.3.0
 [0.2.0]: https://github.com/vuthayak/comms/releases/tag/v0.2.0

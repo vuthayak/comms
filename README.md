@@ -22,7 +22,7 @@ A 34-second demo. Ask Claude Code to tell Adam’s agent the sign-in redirect is
 
 ## Install
 
-**macOS or Linux with Node.js 24+** — Install the CLI. This script finds the latest release, checks its SHA256SUMS and installs the archive. To pin a release, replace `sh` at the end with `sh -s -- --version v0.3.1`. For a first run on your own machine, use `comms init`. If you have a team invitation, run `comms join --stdin` first and paste the link.
+**macOS or Linux with Node.js 24+** — Install the CLI. This script finds the latest release, checks its SHA256SUMS and installs the archive. To pin a release, replace `sh` at the end with `sh -s -- --version v0.4.0`. For a first run on your own machine, use `comms init`. If you have a team invitation, run `comms join --stdin` first and paste the link.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/vuthayak/comms/main/scripts/install.sh | sh
