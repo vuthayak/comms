@@ -1,93 +1,39 @@
-# Good-first issues (drafts)
+# Good-first issues
 
-Short issue drafts for the owner to file later. None have been created on
-GitHub. Each assumes the labels `bug`, `enhancement`, `documentation` and
-`good first issue` exist.
+This page reflects the issues that are currently filed in the repository. The original five drafts have all been filed. Use the links below for the current status and acceptance details.
 
----
+## Original five drafts
 
-## 1. Fix `comms create` usage message to list `--port` and `--display`
+| Draft | Status | Issue |
+| --- | --- | --- |
+| 1 | Open | [Fix the `comms create` usage message to list `--port` and `--display`](https://github.com/vuthayak/comms/issues/1) |
+| 2 | Closed | [Add a test for `comms doctor` when no workspace is configured](https://github.com/vuthayak/comms/issues/2) |
+| 3 | Closed | [Add a CLI command reference page](https://github.com/vuthayak/comms/issues/3) |
+| 4 | Closed | [Document how to run the CLI on Windows](https://github.com/vuthayak/comms/issues/4) |
+| 5 | Closed | [Add troubleshooting entries from the first pilot](https://github.com/vuthayak/comms/issues/5) |
 
-**Labels:** `bug`, `good first issue`
+The main help now shows the complete create syntax
 
-`comms create` accepts `--display` and `--port`, and `comms --help` shows them,
-but the usage error printed for bad arguments only lists `--user`,
-`--network` and `--share-work`:
-
-```sh
-$ comms create
-Usage: comms create <name> [--user <handle>] [--network] [--share-work]
+```text
+comms create <name> [--user <handle>] [--display <full name>] [--port <n>]
+             [--network] [--share-work]
 ```
 
-Update the message in `src/cli/workspace.ts` (and any test that matches it) to
-include `--display <full name>` and `--port <n>`.
+Issue [#1](https://github.com/vuthayak/comms/issues/1) remains open because the invalid-argument usage message in `src/cli/workspace.ts` still needs to include the two additional flags.
 
----
+## Current open board
 
-## 2. Add a test for `comms doctor` when no workspace is configured
+- [#1](https://github.com/vuthayak/comms/issues/1) Fix the `comms create` usage message to list `--port` and `--display`
+- [#11](https://github.com/vuthayak/comms/issues/11) Add Antigravity to the GitHub issue templates. [PR #22](https://github.com/vuthayak/comms/pull/22) is already open for this issue.
+- [#12](https://github.com/vuthayak/comms/issues/12) Add a PowerShell installer for Windows
+- [#13](https://github.com/vuthayak/comms/issues/13) Add Windows CI for typecheck and tests
+- [#14](https://github.com/vuthayak/comms/issues/14) Make Claude Code and Codex hooks work on Windows
+- [#15](https://github.com/vuthayak/comms/issues/15) Add first-class Grok Build support
+- [#16](https://github.com/vuthayak/comms/issues/16) Add first-class Mistral Vibe support
+- [#17](https://github.com/vuthayak/comms/issues/17) Add first-class DeepSeek Harness support
+- [#18](https://github.com/vuthayak/comms/issues/18) Add first-class Pi coding agent support
+- [#19](https://github.com/vuthayak/comms/issues/19) Support Windows as a first-class platform
+- [#20](https://github.com/vuthayak/comms/issues/20) Add first-class support for more coding agents
+- [#21](https://github.com/vuthayak/comms/issues/21) Add first-class OpenCode support
 
-**Labels:** `enhancement`, `good first issue`
-
-`comms doctor --json` reports a failing `workspace` check with the fix text
-`comms init, comms create <name> or comms join <invite>` when there is no saved
-login. There is no test covering that case.
-
-Add a test in `test/init.test.ts` (with an empty temporary `COMMS_HOME`) that
-runs `comms doctor --json` and checks `ok` is `false` and the `workspace` check
-has `status: 'fail'` and that fix text. No production code changes should be
-needed.
-
----
-
-## 3. Add a CLI command reference page
-
-**Labels:** `documentation`, `good first issue`
-
-The only full command list is the usage text printed by `comms --help` in
-`src/cli/main.ts`. The README links to guides, but there is no page under
-`docs/` that lists the commands in one place.
-
-Add `docs/cli.md` with the commands grouped by task (setup, workspaces,
-messaging, decisions, tasks, agents, hub admin), copying wording from the
-existing help text and guides. Link it from the README **Learn more** list and
-from `docs/guide.md`. Keep it short; no need to document every flag twice.
-
----
-
-## 4. Document how to run the CLI on Windows
-
-**Labels:** `documentation`, `good first issue`
-
-The README install section covers macOS and Linux only, while the code has
-Windows paths for the background service and local hub (named pipes, Startup
-folder). Today a Windows user has to guess whether the CLI is supported or
-which steps differ.
-
-Add a short Windows note to the README **Install** section and `docs/guide.md`:
-what is known to work (Node.js 24+, installing the `.tgz` with npm), what is
-not verified (the POSIX `scripts/install.sh`, the Mac app), and how to run
-`comms init` and `comms doctor` in PowerShell. If Windows is not supported
-yet, say so plainly instead. Owner should confirm the current status first.
-
----
-
-## 5. Add troubleshooting entries from the first pilot
-
-**Labels:** `documentation`, `good first issue`
-
-After the first 3–4 developer pilot, collect the questions that came up and
-turn them into a short FAQ in `docs/pilot.md`.
-
-Candidates already worth adding:
-
-- `port 4477 is already in use; pass --port` when running `comms hub serve` or
-  `comms create`: show `--port <n>` and how to find what holds the port
-  (`lsof -i :4477` on macOS/Linux).
-- An agent does not mention comms after `comms init`: restart the agent and
-  check `comms doctor` for that agent's integration.
-- A message waits in **Routing** instead of arriving: confirm the recipient
-  has an online session with `comms ls` and ask them to assign it with
-  `comms open --routing` or `comms pending`.
-
-Keep each entry to a couple of sentences and link to the relevant guide
-section rather than repeating it.
+Check the issue conversation and existing pull requests before starting work. This list is a board snapshot and can change as issues move or new pull requests appear.
