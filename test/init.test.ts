@@ -17,11 +17,12 @@ let dir: string;
 
 async function cli(args: string[], selection?: string) {
   const out: string[] = [];
+  const err: string[] = [];
   const code = await runCli(args, {
-    out: (s) => out.push(s), err: (s) => out.push(s), interactive: selection !== undefined,
+    out: (s) => out.push(s), err: (s) => err.push(s), interactive: selection !== undefined,
     stdin: async () => selection ?? '',
   });
-  return { code, text: out.join('\n') };
+  return { code, stdout: out.join('\n'), text: [...out, ...err].join('\n') };
 }
 
 beforeEach(() => {
@@ -166,6 +167,17 @@ describe.skipIf(process.platform === 'win32')('local setup', () => {
     vi.stubEnv('COMMS_URL', 'https://hub.invalid');
     expect((await cli(['init', '--agents', 'none'])).code).toBe(1);
     expect(existsSync(dir)).toBe(false);
+  });
+});
+
+it('fails the workspace check when no workspace is configured', async () => {
+  const result = await cli(['doctor', '--json']);
+  const report = JSON.parse(result.stdout);
+  expect(result.code, result.text).toBe(1);
+  expect(report.ok).toBe(false);
+  expect(report.checks.find((check: { id: string }) => check.id === 'workspace')).toMatchObject({
+    status: 'fail',
+    fix: 'comms init, comms create <name> or comms join <invite>',
   });
 });
 
