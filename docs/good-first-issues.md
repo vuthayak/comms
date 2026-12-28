@@ -6,21 +6,15 @@ GitHub. Each assumes the labels `bug`, `enhancement`, `documentation` and
 
 ---
 
-## 1. Fix `comms create` usage message to list `--port` and `--display`
+## 1. List `--port` and `--display` in the `comms create` usage message (fixed)
 
-**Labels:** `bug`, `good first issue`
-
-`comms create` accepts `--display` and `--port`, and `comms --help` shows them,
-but the usage error printed for bad arguments only lists `--user`,
-`--network` and `--share-work`:
+Both a missing name and an extra name (`comms create a b`) now print the same
+usage line and exit with code 2:
 
 ```sh
 $ comms create
-Usage: comms create <name> [--user <handle>] [--network] [--share-work]
+Usage: comms create <name> [--user <handle>] [--display <full name>] [--port <n>] [--network] [--share-work]
 ```
-
-Update the message in `src/cli/workspace.ts` (and any test that matches it) to
-include `--display <full name>` and `--port <n>`.
 
 ---
 
